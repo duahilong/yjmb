@@ -3,6 +3,7 @@ tests/test_json_fmt.py - JSON 格式化器测试
 """
 import json
 import pytest
+from core.constants import VERSION
 from core.manager import CollectResult
 from formatters.json_fmt import JsonFormatter
 
@@ -22,7 +23,7 @@ class TestJsonFormatter:
         output = formatter.render(sample_collect_result)
         parsed = json.loads(output)
         meta = parsed["_元信息"]
-        assert meta["工具版本"] == "0.1.0"
+        assert meta["工具版本"] == VERSION
         assert meta["耗时_秒"] == 1.23
         assert meta["错误数"] == 0
         assert meta["警告数"] == 0

@@ -21,3 +21,12 @@ output:
 collect:
   timeout: 10        # 单模块超时（秒）
   parallel: true     # 是否并行采集
+
+# GUI 设置
+gui:
+  theme: system      # light / dark / system
+  density: standard  # compact / standard / large
+  on_top: false
+  zoom: 1.0
+  show_labels: true
+  show_empty: false

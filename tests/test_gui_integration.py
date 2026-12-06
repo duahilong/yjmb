@@ -1,10 +1,6 @@
-"""
-tests/test_gui_integration.py - GUI 与采集调度的集成测试
+"""GUI shell + new Windows 11 pages + collection worker integration."""
+from __future__ import annotations
 
-使用离屏 Qt + 假采集器验证：
-MainWindow → CollectWorker(QThread) → CollectorManager → 画板回填 → 二次刷新
-不依赖真实硬件，避免 CI 环境不稳定。
-"""
 import json
 import os
 import time
@@ -12,23 +8,22 @@ import time
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 pytest.importorskip("PySide6")
 
 from core.base import BaseCollector
+from core.constants import ALL_CATEGORIES, ORDER_MAP
+from core.manager import CollectResult
 
 
 class FakeCollector(BaseCollector):
-    """返回固定数据的采集器，用于验证 GUI 信号链路。"""
-
-    def __init__(self, name: str, label: str, order: int, data: dict):
+    def __init__(self, name: str, label: str, data: dict):
         self.name = name
         self.label = label
-        self.order = order
+        self.order = ORDER_MAP[name]
         self._data = data
 
     def collect(self) -> dict:
-        time.sleep(0.01)
+        time.sleep(0.005)
         return dict(self._data)
 
 
@@ -51,26 +46,30 @@ def _wait_for_result(window, app, timeout: float = 5.0):
     raise AssertionError("等待 GUI 采集结果超时")
 
 
+def _label_texts(widget) -> set[str]:
+    from PySide6.QtWidgets import QLabel
+
+    return {label.text() for label in widget.findChildren(QLabel) if label.text()}
+
+
 def test_main_window_backend_integration(
-    qapp, monkeypatch, tmp_path, sample_cpu_data, sample_storage_data
+    qapp, monkeypatch, tmp_path, sample_full_data
 ):
-    from gui import theme
+    from gui import prefs, theme
+    from gui.icons import app_icon, app_icon_path
     from gui.main_window import MainWindow
 
-    enabled = ["cpu", "storage"]
-    monkeypatch.setattr(
-        "gui.main_window.prefs.enabled_categories", lambda: list(enabled)
-    )
+    enabled = list(ALL_CATEGORIES)
+    monkeypatch.setattr(prefs, "enabled_categories", lambda: list(enabled))
+    monkeypatch.setattr(prefs, "gui_prefs", lambda: {
+        "theme": "light", "density": "standard", "on_top": False,
+        "zoom": 1.0, "show_labels": True, "show_empty": False,
+    })
     monkeypatch.setattr(
         "core.registry.get_all_collectors",
-        lambda: [
-            FakeCollector("cpu", "处理器", 10, sample_cpu_data),
-            FakeCollector("storage", "存储设备", 60, sample_storage_data),
-        ],
+        lambda: [FakeCollector(name, name, sample_full_data[name]) for name in enabled],
     )
     qapp.setStyleSheet(theme.build_qss())
-
-    from gui.icons import app_icon, app_icon_path
 
     assert os.path.isfile(app_icon_path())
     icon = app_icon()
@@ -87,59 +86,56 @@ def test_main_window_backend_integration(
 
         assert result.errors == []
         assert set(result.data) == set(enabled)
-        assert window._status.text() == "完成 2/2"
+        assert window.stack.currentWidget() is window.overview
 
-        overview = window._pages["overview"]
-        board = overview.board
-        visible, mode_fields, all_fields = board.counts()
-        assert visible == mode_fields > 0
-        assert all_fields >= mode_fields
+        texts = _label_texts(window.overview)
 
-        # 关键字段确实进了画板（不是空壳）
-        labels = {row.label for unit in board._units for row in unit.rows}
-        assert "名称" in labels
-        assert "容量" in labels or "序列号" in labels
+        assert "NVIDIA GeForce RTX 2080 Ti" in texts
+        assert "Intel UHD Graphics" in texts
+        assert "Intel Wi-Fi 6E AX211" in texts
+        assert "Realtek 2.5GbE" in texts
+        assert "Samsung SSD 980 PRO 1TB" in texts
+        assert "WDC WD20EZAZ-00GGJB0" in texts
+        assert "通道 A · Golden Empire · DDR5-7200" in texts
+        assert "通道 B · Golden Empire · DDR5-7200" in texts
+        assert "显示器" not in texts
+        assert "G322U" not in texts
 
-        # 全部 / 精简切换
-        window._set_mode("all")
-        qapp.processEvents()
-        assert board.mode() == "all"
-        _, mode_all, all_all = board.counts()
-        assert mode_all == all_all
-        assert mode_all >= mode_fields
-        window._set_mode("brief")
-        qapp.processEvents()
-        assert board.mode() == "brief"
-
-        # 标签开关
-        window._labels_btn.setChecked(False)
-        qapp.processEvents()
-        assert board.labels() is False
-        window._labels_btn.setChecked(True)
-        qapp.processEvents()
-        assert board.labels() is True
-
-        # 搜索：命中数与计数文案（精简档 cpu 保留「名称」）
-        window._search.setText("13700K")
-        qapp.processEvents()
-        assert board.query() == "13700K"
-        hit, total, _ = board.counts()
-        assert 0 < hit < total
-        assert window._count.text().startswith("命中 ")
-        window._search.clear()
-        qapp.processEvents()
-        assert board.query() == ""
-
-        # 布局：自适应字号与栏数在合理范围内
-        window.resize(1440, 900)
+        # All four overview metric cards must share one fixed height.
+        assert all(
+            card.minimumHeight() == card.maximumHeight()
+            for card in window.overview._metric_cards.values()
+        )
         window.show()
         qapp.processEvents()
-        metrics = board.layout_metrics()
-        assert 8 <= metrics["font"] <= 40
-        assert 1 <= metrics["cols"] <= 6
-        assert metrics["rows"] > 0
+        for card in window.overview._metric_cards.values():
+            assert card.value_label.height() >= card.value_label.sizeHint().height()
 
-        # 导出：验证 UI 读取 CollectResult 后写入完整 JSON
+        # Compact rows must not collapse to a tiny width and wrap to huge heights.
+        first_card = window.overview._left_panel._cards_layout.itemAt(0).widget()
+        first_row = first_card.devices_layout.itemAt(0).widget()
+        assert first_row.sizeHint().height() < 80
+        assert not hasattr(window.overview._left_panel, "_scroll")
+
+        # Navigation to a scalar detail page.
+        window.navigate("cpu")
+        assert window.stack.currentWidget() is window.detail
+        assert window.detail._title.text() == "处理器"
+        assert "名称" in _label_texts(window.detail)
+
+        # Navigation to a multi-device detail page.
+        window.navigate("memory")
+        assert window.detail._title.text() == "内存"
+        assert "内存条详情" in _label_texts(window.detail)
+
+        # Search switches back to overview and filters content.
+        window.command_bar.search.setText("通道 B")
+        qapp.processEvents()
+        assert window.stack.currentWidget() is window.overview
+        assert "通道 B" in " ".join(_label_texts(window.overview))
+        window.command_bar.search.clear()
+
+        # Export remains wired to the shared CollectResult.
         export_path = tmp_path / "export.json"
         monkeypatch.setattr(
             "gui.main_window.QFileDialog.getSaveFileName",
@@ -150,15 +146,114 @@ def test_main_window_backend_integration(
         assert set(payload["data"]) == set(enabled)
         assert payload["errors"] == []
 
-        # 二次刷新：验证 QThread 可重复启动、画板继续接收新结果
+        # A second refresh creates a new result and keeps the UI usable.
         first_result = result
         window.start_collect()
         second_result = _wait_for_result(window, qapp)
-
         assert second_result is not first_result
         assert second_result.errors == []
-        assert window._status.text() == "完成 2/2"
-        assert board._data == second_result.data
     finally:
         window.close()
         qapp.processEvents()
+
+
+def test_memory_names_use_channel_and_vendor():
+    from gui import values
+
+    assert values.memory_slot_label("Controller0-DIMMA1") == "通道 A"
+    assert values.memory_slot_label("Controller1-DIMMB1") == "通道 B"
+    assert values.memory_device_name({
+        "插槽": "Controller0-DIMMA1",
+        "厂商": "Golden Empire",
+        "型号": "DDR5-7200",
+    }) == "通道 A · Golden Empire · DDR5-7200"
+
+
+def test_overview_motherboard_does_not_repeat_chipset():
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    summary, devices = page._category_content("motherboard", {
+        "厂商": "Micro-Star",
+        "型号": "Z790MPOWER",
+        "芯片组": "Intel Z790",
+        "BIOS_版本": "P.60",
+        "UEFI": True,
+    })
+    assert summary == "Intel Z790"
+    assert devices[0][1] == "BIOS P.60 · UEFI 支持"
+
+
+def test_motherboard_chipset_metric_is_concise():
+    from gui.pages.detail import CategoryDetailPage
+
+    assert CategoryDetailPage._short_chipset(
+        "Intel(R) LPC Controller/eSPI Controller - 7A04"
+    ) == "Intel LPC / eSPI"
+    assert CategoryDetailPage._short_chipset("AMD FCH Controller") == "AMD FCH"
+    assert CategoryDetailPage._short_chipset("Intel Z790 Chipset") == "Intel Z790"
+
+
+def test_navigation_does_not_create_top_level_widgets(qapp, monkeypatch, sample_full_data):
+    from gui import prefs, theme
+    from gui.main_window import MainWindow
+
+    monkeypatch.setattr(prefs, "gui_prefs", lambda: {
+        "theme": "light", "density": "standard", "on_top": False,
+        "zoom": 1.0, "show_labels": True, "show_empty": False,
+    })
+    qapp.setStyleSheet(theme.build_qss())
+    window = MainWindow(auto_collect=False)
+    result = CollectResult(data=sample_full_data, errors=[], warnings=[], elapsed_seconds=1.73)
+    window._result = result
+    window.overview.set_result(result)
+    window.detail.set_result(result)
+    window.show()
+    qapp.processEvents()
+    baseline = sum(1 for widget in qapp.topLevelWidgets() if widget.isVisible())
+    for category in ALL_CATEGORIES:
+        window.navigate(category)
+        qapp.processEvents()
+    after = sum(1 for widget in qapp.topLevelWidgets() if widget.isVisible())
+    assert after <= baseline + 1
+    window.close()
+
+
+def test_settings_save_failure_is_reported(qapp, monkeypatch):
+    from gui import prefs, theme
+    from gui.pages.settings import SettingsPage
+
+    monkeypatch.setattr(prefs, "display_map", lambda: {name: True for name in ALL_CATEGORIES})
+    monkeypatch.setattr(prefs, "get_gui_prefs", lambda: {
+        "theme": "light", "density": "standard", "on_top": False,
+        "show_labels": True, "show_empty": False,
+    })
+    monkeypatch.setattr(prefs, "get_parallel", lambda: True)
+    monkeypatch.setattr(prefs, "get_timeout", lambda: 10)
+    monkeypatch.setattr(prefs, "set_display", lambda values: True)
+    monkeypatch.setattr(prefs, "set_gui_prefs", lambda values: False)
+    monkeypatch.setattr(prefs, "set_parallel", lambda value: True)
+    monkeypatch.setattr(prefs, "set_timeout", lambda value: True)
+    qapp.setStyleSheet(theme.build_qss())
+
+    page = SettingsPage()
+    emitted = []
+    page.settings_changed.connect(lambda: emitted.append(True))
+    assert page.save_settings() is False
+    assert emitted == []
+    assert not page._feedback.isHidden()
+    assert "保存失败" in page._feedback.message_label.text()
+
+
+def test_overview_empty_and_pending_states(qapp):
+    from gui import theme
+    from gui.pages.overview import OverviewPage
+
+    qapp.setStyleSheet(theme.build_qss())
+    page = OverviewPage()
+    page.set_pending(["cpu", "memory"])
+    assert "正在采集" in " ".join(_label_texts(page))
+    page.clear_result()
+    assert "已关闭全部类别" in " ".join(_label_texts(page))
+    page.show_error("测试错误")
+    assert "测试错误" in " ".join(_label_texts(page))

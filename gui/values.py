@@ -5,6 +5,7 @@ gui/values.py - 采集数据的读取与显示格式化
 这里集中做「键名 → 显示名」「数值 → 带单位文本」的转换，
 页面只调用这些函数，不自己拼格式，避免总览页与详情页口径不一致。
 """
+import re
 
 # 列表型数据所在的键名（memory 是「标量 + 列表」混合结构）
 LIST_FIELD = {
@@ -181,6 +182,41 @@ def items(data, category: str) -> list[dict]:
 
 def list_field(category: str) -> str | None:
     return LIST_FIELD.get(category)
+
+
+def memory_slot_label(slot) -> str:
+    """Format raw SMBIOS slot names as readable channel labels."""
+    if slot in (None, ""):
+        return "内存条"
+    text = str(slot).strip()
+    upper = re.sub(r"\s+", "", text.upper())
+    match = re.search(r"DIMM[_]?([A-D])", upper)
+    if not match:
+        match = re.search(r"CHANNEL[_]?([A-D])", upper)
+    if not match:
+        match = re.match(r"([A-D])\d+$", upper)
+    if match:
+        return f"通道 {match.group(1)}"
+    return text
+
+
+def memory_device_name(stick: dict, index: int = 1) -> str:
+    """Readable memory device name: channel + vendor + model/type."""
+    if not isinstance(stick, dict):
+        return f"内存条 {index}"
+    slot = memory_slot_label(stick.get("插槽"))
+    vendor = str(stick.get("厂商") or "").strip()
+    model = str(stick.get("型号") or "").strip()
+    mem_type = str(stick.get("类型") or "").strip()
+    detail = model or " · ".join(part for part in (vendor, mem_type) if part)
+    if vendor and model and vendor.casefold() not in model.casefold():
+        detail = f"{vendor} · {model}"
+    parts = [slot]
+    if detail:
+        parts.append(detail)
+    if len(parts) == 1 and slot == "内存条":
+        parts[0] = f"内存条 {index}"
+    return " · ".join(parts)
 
 
 def flat_rows(data: dict, skip: tuple[str, ...] = (),

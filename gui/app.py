@@ -17,6 +17,31 @@ def resource_path(rel_path: str) -> str:
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), rel_path)
 
 
+def install_system_fonts() -> None:
+    """Register Windows system fonts explicitly for Qt/PyInstaller environments."""
+    from PySide6.QtGui import QFontDatabase
+
+    candidates = [
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            QFontDatabase.addApplicationFont(path)
+
+
+def application_font():
+    """Default HWInfo UI font: large, native Windows sans-serif."""
+    from PySide6.QtGui import QFont
+
+    font = QFont("Microsoft YaHei UI")
+    font.setPixelSize(15)
+    return font
+
+
 def _suppress_com_noise() -> None:
     """程序退出前清理 COM 对象，并将 stderr 重定向到 devnull，抑制
     pythoncom C 扩展在解释器关闭时产生的 "Win32 exception" 消息。
@@ -70,6 +95,8 @@ def run_gui() -> None:
     )
 
     app = QApplication(sys.argv)
+    install_system_fonts()
+    app.setFont(application_font())
     app.setApplicationName("HWInfo")
     app.setApplicationDisplayName("Windows 硬件检测工具")
     app.setOrganizationName("HWInfo")

@@ -12,6 +12,7 @@ a = Analysis(
     datas=[
         (os.path.join(_ROOT, 'data', 'pci.ids'), 'data'),
         (os.path.join(_ROOT, 'assets', 'hwinfo.ico'), 'assets'),
+        (os.path.join(_ROOT, 'config', 'default.yaml'), 'config'),
     ],
     hiddenimports=[
         'wmi',

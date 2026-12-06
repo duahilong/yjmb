@@ -1,0 +1,300 @@
+"""Reusable Fluent-inspired widgets for the HWInfo desktop GUI."""
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QRectF
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QCheckBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy,
+    QVBoxLayout, QWidget,
+)
+
+from gui import theme
+from gui.icons import qicon
+
+
+class Card(QFrame):
+    """Base surface card: 1px outline, subtle radius, no heavy shadow."""
+
+    def __init__(self, parent: QWidget | None = None, title: str | None = None):
+        # Backward-compatible convenience: Card("标题") is treated as a title.
+        if isinstance(parent, str) and title is None:
+            title = parent
+            parent = None
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(theme.sp(14), theme.sp(12), theme.sp(14), theme.sp(12))
+        self._layout.setSpacing(theme.sp(6))
+        if title:
+            heading = QLabel(title)
+            heading.setObjectName("cardTitle")
+            self._layout.addWidget(heading)
+
+    def layout(self) -> QVBoxLayout:  # noqa: N802 - Qt API compatibility
+        return self._layout
+
+
+class MetricCard(Card):
+    """Summary metric used on the overview page."""
+
+    def __init__(self, icon: str, title: str, value: str, subtitle: str = "",
+                 parent: QWidget | None = None, progress: float | None = None,
+                 progress_label: str = ""):
+        super().__init__(parent)
+        self._layout.setContentsMargins(theme.sp(14), theme.sp(8), theme.sp(14), theme.sp(8))
+        self._layout.setSpacing(theme.sp(4))
+        self.setFixedHeight(theme.sp(152))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        top = QHBoxLayout()
+        top.setSpacing(theme.sp(8))
+        icon_label = QLabel()
+        icon_label.setPixmap(qicon(icon, theme.P["accent"], theme.sp(20)).pixmap(theme.sp(20), theme.sp(20)))
+        title_label = QLabel(title)
+        title_label.setObjectName("metricLabel")
+        top.addWidget(icon_label)
+        top.addWidget(title_label)
+        top.addStretch(1)
+        self.layout().addLayout(top)
+
+        self.value_label = QLabel(value)
+        self.value_label.setObjectName("metricValue")
+        self.value_label.setWordWrap(True)
+        self.layout().addWidget(self.value_label)
+
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setObjectName("metricSubtitle")
+        self.subtitle_label.setWordWrap(True)
+        self.layout().addWidget(self.subtitle_label)
+
+        self.progress: QProgressBar | None = None
+        self.progress_label = QLabel(progress_label)
+        self.progress_label.setObjectName("muted")
+        self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        if progress is not None:
+            self.progress = QProgressBar()
+            self.progress.setRange(0, 100)
+            self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
+            self.progress.setTextVisible(False)
+            self.progress.setFixedHeight(theme.sp(4))
+            self.layout().addWidget(self.progress)
+            self.layout().addWidget(self.progress_label)
+        else:
+            self.progress_label.hide()
+
+    def set_data(self, value: str, subtitle: str = "", progress: float | None = None,
+                 progress_label: str = "") -> None:
+        self.value_label.setText(value)
+        self.subtitle_label.setText(subtitle)
+        if self.progress is not None and progress is not None:
+            self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
+        if progress_label:
+            self.progress_label.setText(progress_label)
+            self.progress_label.show()
+        elif self.progress is None:
+            self.progress_label.hide()
+
+
+class StatusPill(QLabel):
+    def __init__(self, text: str = "", kind: str = "ok", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self.setObjectName("statusPill")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_kind(kind)
+
+    def set_kind(self, kind: str) -> None:
+        kind = kind if kind in ("ok", "warn", "err", "off") else "off"
+        fg = theme.P[kind]
+        bg = theme.P.get(f"{kind}_bg", theme.P["field"])
+        self.setStyleSheet(
+            f"color: {fg}; background-color: {bg}; border-radius: {theme.sp(4)}px;"
+            f"padding: {theme.sp(2)}px {theme.sp(8)}px;"
+        )
+
+
+class DeviceRow(QFrame):
+    """One physical/logical device inside a DeviceGroupCard."""
+
+    def __init__(self, name: str, spec: str = "", status: str = "ok", parent: QWidget | None = None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(theme.sp(2), 0, 0, 0)
+        lay.setSpacing(theme.sp(8))
+
+        dot = QLabel()
+        dot.setFixedSize(theme.sp(7), theme.sp(7))
+        color = theme.P.get(status, theme.P["off"])
+        dot.setStyleSheet(f"background-color: {color}; border-radius: {theme.sp(4)}px;")
+        lay.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+
+        name_label = QLabel(name)
+        name_label.setObjectName("deviceName")
+        name_label.setWordWrap(True)
+        name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(name_label, 1)
+
+        spec_label = QLabel(spec)
+        spec_label.setObjectName("deviceSpec")
+        spec_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        spec_label.setWordWrap(True)
+        lay.addWidget(spec_label, 0)
+
+
+class DeviceGroupCard(Card):
+    """Category header with a list of individual devices."""
+
+    def __init__(self, category: str, icon: str, summary: str = "", parent: QWidget | None = None):
+        super().__init__(parent)
+        self._layout.setContentsMargins(theme.sp(8), theme.sp(4), theme.sp(8), theme.sp(4))
+        self._layout.setSpacing(theme.sp(2))
+        header = QHBoxLayout()
+        header.setSpacing(theme.sp(8))
+        icon_label = QLabel()
+        icon_label.setPixmap(qicon(icon, theme.P["accent"], theme.sp(17)).pixmap(theme.sp(17), theme.sp(17)))
+        title = QLabel(category)
+        title.setObjectName("cardTitle")
+        header.addWidget(icon_label)
+        header.addWidget(title)
+        header.addStretch(1)
+        self.summary_label = QLabel(summary)
+        self.summary_label.setObjectName("muted")
+        self.summary_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.summary_label)
+        self.layout().addLayout(header)
+
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background-color: {theme.P['line']};")
+        self.layout().addWidget(line)
+
+        self.devices_layout = QVBoxLayout()
+        self.devices_layout.setContentsMargins(0, 0, 0, 0)
+        self.devices_layout.setSpacing(0)
+        self.layout().addLayout(self.devices_layout)
+
+    def set_summary(self, summary: str) -> None:
+        self.summary_label.setText(summary)
+
+    def set_devices(self, devices: list[tuple[str, str, str]]) -> None:
+        while self.devices_layout.count():
+            item = self.devices_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for name, spec, status in devices:
+            self.devices_layout.addWidget(DeviceRow(name, spec, status, self))
+
+
+class PropertyGroup(Card):
+    """Two-column property group used by category detail pages."""
+
+    def __init__(self, title: str, rows: list[tuple[str, str]] | None = None,
+                 parent: QWidget | None = None):
+        super().__init__(parent)
+        heading = QLabel(title)
+        heading.setObjectName("cardTitle")
+        self.layout().addWidget(heading)
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background-color: {theme.P['line']};")
+        self.layout().addWidget(line)
+        self.rows_layout = QVBoxLayout()
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(theme.sp(6))
+        self.layout().addLayout(self.rows_layout)
+        if rows:
+            self.set_rows(rows)
+
+    def set_rows(self, rows: list[tuple[str, str]]) -> None:
+        self.setMinimumHeight(0)
+        while self.rows_layout.count():
+            item = self.rows_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for label, value in rows:
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(theme.sp(12))
+            key = QLabel(label)
+            key.setObjectName("propertyLabel")
+            key.setMinimumWidth(theme.sp(120))
+            val = QLabel(value)
+            val.setObjectName("propertyValue")
+            val.setWordWrap(True)
+            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            lay.addWidget(key, 0, Qt.AlignmentFlag.AlignTop)
+            lay.addWidget(val, 1)
+            self.rows_layout.addWidget(row)
+        self.layout().activate()
+        self.setMinimumHeight(self.layout().sizeHint().height())
+
+
+class InfoBar(QFrame):
+    def __init__(self, message: str = "", kind: str = "info", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("infoBar")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(theme.sp(12), theme.sp(8), theme.sp(12), theme.sp(8))
+        lay.setSpacing(theme.sp(8))
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(theme.sp(18), theme.sp(18))
+        self.message_label = QLabel(message)
+        self.message_label.setWordWrap(True)
+        self.message_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        lay.addWidget(self.icon_label)
+        lay.addWidget(self.message_label, 1)
+        self.set_message(message, kind)
+
+    def set_message(self, message: str, kind: str = "info") -> None:
+        kind = kind if kind in ("info", "ok", "warn", "err") else "info"
+        color = theme.P.get(kind, theme.P["accent"])
+        bg = theme.P.get(f"{kind}_bg", theme.P["accent_soft"])
+        icon = "warning" if kind in ("warn", "err") else ("check" if kind == "ok" else "info")
+        self.icon_label.setPixmap(qicon(icon, color, theme.sp(18)).pixmap(theme.sp(18), theme.sp(18)))
+        self.message_label.setText(message)
+        self.setStyleSheet(
+            f"QFrame#infoBar {{ background-color: {bg}; border: 1px solid {color};"
+            f"border-radius: {theme.sp(4)}px; }}"
+        )
+
+
+class ToggleSwitch(QCheckBox):
+    """Compact Windows-style switch without text; pair it with a QLabel."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumSize(theme.sp(44), theme.sp(22))
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(theme.sp(44), theme.sp(22))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect()
+        track = QRectF(rect.left(), rect.top() + (rect.height() - theme.sp(20)) / 2,
+                       theme.sp(40), theme.sp(20))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.P["accent"] if self.isChecked() else theme.P["line_strong"] if "line_strong" in theme.P else theme.P["faint"]))
+        painter.drawRoundedRect(track, theme.sp(10), theme.sp(10))
+        diameter = theme.sp(14)
+        cx = track.right() - diameter - theme.sp(3) if self.isChecked() else track.left() + theme.sp(3)
+        cy = track.center().y() - diameter / 2
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(QRectF(cx, cy, diameter, diameter))
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self.isChecked())
+            event.accept()
+            return
+        super().mousePressEvent(event)

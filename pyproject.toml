@@ -1,6 +1,6 @@
 [project]
 name = "hwinfo"
-version = "0.1.0"
+version = "0.2.0"
 description = "Windows 硬件检测工具"
 requires-python = ">=3.10"
 dependencies = [
@@ -16,6 +16,18 @@ dependencies = [
 dev = [
     "pytest>=7.0",
 ]
+
+[project.scripts]
+hwinfo = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["core*", "collectors*", "config*", "formatters*", "cli*", "gui*", "utils*"]
+
+[tool.setuptools.package-data]
+config = ["default.yaml"]
 
 [build-system]
 requires = ["setuptools>=68.0"]

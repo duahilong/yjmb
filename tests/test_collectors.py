@@ -486,3 +486,21 @@ class TestNetworkCollector:
         info = NetworkCollector()._get_wifi_info()
         assert info["SSID"] == "TestWiFi"
         assert info["信号_dBm"] == -60
+
+
+class TestMotherboardCollector:
+    def test_chipset_normalization_from_pci_id(self):
+        from collectors.motherboard import MotherboardCollector
+
+        assert MotherboardCollector._chipset_from_pci_id(
+            True, 0x7A04, "Intel(R) LPC Controller/eSPI Controller - 7A04"
+        ) == "Intel Z790"
+        assert MotherboardCollector._normalize_chipset_name(
+            "Intel(R) LPC Controller/eSPI Controller - 7A04"
+        ) == "Intel LPC / eSPI"
+
+    def test_chipset_inference_from_board_model(self):
+        from collectors.motherboard import MotherboardCollector
+
+        assert MotherboardCollector._infer_chipset_from_model("Z790MPOWER") == "Intel Z790"
+        assert MotherboardCollector._infer_chipset_from_model("X670E GAMING") == "AMD X670E"

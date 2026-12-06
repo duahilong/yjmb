@@ -2,6 +2,7 @@
 tests/test_terminal.py - 终端格式化器测试
 """
 import pytest
+from core.constants import VERSION
 from core.manager import CollectResult
 from formatters.terminal import TerminalFormatter
 
@@ -22,7 +23,7 @@ class TestTerminalFormatter:
     def test_render_contains_header(self, formatter, sample_collect_result):
         output = formatter.render(sample_collect_result)
         assert "HWInfo" in output
-        assert "v0.1.0" in output
+        assert f"v{VERSION}" in output
 
     def test_render_contains_section(self, formatter, sample_collect_result):
         output = formatter.render(sample_collect_result)

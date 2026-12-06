@@ -169,3 +169,7 @@ def run_cli(argv: list[str]) -> None:
         from utils.format_utils import is_admin
         if not is_admin():
             print("提示：以管理员运行可获取更完整的磁盘健康信息")
+
+    # 自动化调用需要非零退出码表示采集失败；输出仍保持完整。
+    if result.errors:
+        sys.exit(1)

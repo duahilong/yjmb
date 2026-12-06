@@ -1,18 +1,19 @@
 # HWInfo — Windows 硬件检测工具
 
-类似于「鲁大师」硬件检测功能的轻量级工具，采集并展示 9 大类硬件信息（操作系统 / 主板 / CPU / 内存 / 显卡 / 存储 / 网络 / 音频 / 显示器），提供 CLI 命令行与 GUI 桌面应用两种形态。
+类似于「鲁大师」硬件检测功能的轻量级 Windows 工具，采集并展示 9 大类硬件信息（操作系统 / 主板 / CPU / 内存 / 显卡 / 存储 / 网络 / 音频 / 显示器），提供 CLI 命令行与 Windows 11 风格 GUI 桌面应用两种形态。
 
 ## 功能
 
 - **9 大类硬件采集**：并行采集，全量耗时约 1.3~2s，单模块失败不影响整体
+- **多设备总览**：多条内存、多张显卡、多张网卡、多块磁盘逐台显示；显示器在详情页展示
+- **Windows 11 GUI**：左侧导航、顶部命令栏、双栏硬件分组、类别详情页、Settings 式设置页
+- **大字与密度**：紧凑 / 标准 / 大三档密度，默认标准大字，正文 15px
+- **主题**：浅色 / 深色 / 跟随 Windows 系统
+- **CLI 模式**：美化终端输出、JSON 输出、brief 简洁模式、`--debug` 调试
 - **NVIDIA 显卡增强**：通过 pynvml 补充负载 / 显存实时数据
 - **离线 PCI ID 数据库**：内置 `data/pci.ids`，品牌翻译不依赖网络
-- **CLI 模式**：美化终端输出（颜色 + Unicode 框线，自动降级）、JSON 输出、brief 简洁模式、`--debug` 调试
-- **GUI 模式**（PySide6）：Apple 风单页版式 —— 顶栏一行工具条 + 一张自绘画板，9 类信息一屏放下、不滚动；每个字段独占一行，按窗口宽度自动分 1–6 栏，字号自适应（8–40px）；纯白底、蓝色分类名、无卡片圆角；后台线程逐类回填不卡界面，F5 刷新，Ctrl+E 导出 JSON
-- **信息量可调**：`全部 / 精简` 两档（精简档每类只留关键字段，197 → 149 项）；`标签` 开关隐藏左侧字段名让值更大；`Ctrl+K` 搜索字段或设备
-- **外观可调**：浅色单主题，紧凑 / 舒适 / 大 三档密度，只用系统字体，不打包字体文件
-- **界面缩放**：`Ctrl+- / Ctrl+=` 缩放顶栏与控件（0.7~1.6 倍，画板字号始终按窗口尺寸自适应）
-- **显示控制**：配置文件 `config.yaml` 或设置对话框控制各类别的采集与显示（全部关闭即不采集，不会退化为全量）
+- **显示控制**：配置文件 `config.yaml` 或设置页控制各类别的采集与显示
+- **搜索与导出**：`Ctrl+F` 搜索字段或设备，`Ctrl+E` 导出 JSON
 
 ## 环境要求
 
@@ -21,6 +22,7 @@
 | Python | ≥ 3.10 |
 | 操作系统 | Windows 10 / 11 (64-bit)，WMI 服务正常 |
 | 权限 | 非必需；管理员可获取更完整的磁盘健康信息 |
+| GUI | PySide6 6.5+ |
 
 ## 安装
 
@@ -30,12 +32,19 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
+安装后可使用：
+
+```bash
+hwinfo cpu gpu --json
+```
+
 ## 使用方法
 
 ### GUI（推荐）
 
 ```bash
 python main.py
+# 或双击 dist\HWInfo.exe
 ```
 
 ### CLI
@@ -53,13 +62,24 @@ python main.py all --hide audio,os
 # JSON 格式输出
 python main.py all --json
 
-# 简洁模式（每类只显示关键字段）
+# 简洁模式
 python main.py all --brief
 
 # 版本 / 调试
 python main.py --version
 python main.py all --debug
 ```
+
+## GUI 快捷键
+
+| 操作 | 快捷键 |
+|---|---|
+| 刷新 / 重新采集 | `F5` / `Ctrl+R` |
+| 导出 JSON | `Ctrl+E` |
+| 搜索 | `Ctrl+F` |
+| 设置 | `Ctrl+,` |
+| 返回总览 | `Alt+Left` / `Esc` |
+| 复制摘要 | `Ctrl+Shift+C` |
 
 ## 配置
 
@@ -76,6 +96,18 @@ display:
   network: true
   audio: true
   monitor: true
+
+collect:
+  timeout: 10
+  parallel: true
+
+gui:
+  theme: system
+  density: standard
+  on_top: false
+  zoom: 1.0
+  show_labels: true
+  show_empty: false
 ```
 
 ## 打包为 EXE
@@ -85,19 +117,28 @@ build\build.bat
 # 产物: dist\HWInfo.exe（单文件，双击运行 GUI）
 ```
 
+打包包含 `data/pci.ids`、应用图标和 `config/default.yaml`。
+
 ## 测试
 
 ```bash
 python -m pytest
-# 单元测试：采集解析、GPU 分类、CLI 类别解析、格式化输出、pci.ids、配置、调度、界面缩放
+# 当前 177 个用例通过
 ```
+
+覆盖采集解析、GPU 分类、CLI 类别解析、格式化输出、pci.ids、配置、调度、GUI 组件、多设备总览、详情/设置页、离屏集成链路与导出。
 
 ## 目录结构
 
-```
+```text
 main.py          入口（无参数 → GUI，有参数 → CLI）
 cli/             CLI 解析与执行
-gui/             GUI 桌面应用（主窗口/页面/组件）
+gui/
+  shell.py       左侧导航 + 顶部命令栏
+  components.py  指标卡、设备组、属性组、InfoBar、开关等通用组件
+  pages/         总览、类别详情、设置、关于
+  theme.py       Windows 11 / Fluent 2 主题 token 与 QSS
+  worker.py      后台顺序采集线程
 core/            核心调度（CollectorManager、注册表、常量）
 collectors/      9 个采集模块
 formatters/      输出格式化（terminal / json）
@@ -105,7 +146,12 @@ utils/           WMI 封装、pci.ids、注册表、PowerShell、格式化、日
 config/          默认配置
 data/pci.ids     PCI ID 离线数据库
 build/           PyInstaller 打包配置
-tests/           单元测试
-docs/            需求文档、设计文档、后端优化计划
-prototypes/      GUI 视觉方案原型（不参与打包）
+tests/           单元与 GUI 集成测试
+docs/            需求、设计、GUI 规范与后端优化计划
+prototypes/      GUI 视觉原型与草图（不参与打包）
 ```
+
+## 设计文档
+
+- [Windows 11 GUI 设计规范](docs/GUI设计规范-Windows11.md)
+- [高保真草图与网页预览](prototypes/windows11/README.md)

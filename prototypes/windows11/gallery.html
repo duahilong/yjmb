@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HWInfo · Windows 11 GUI 草图</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #eef2f6;
+      --panel: #ffffff;
+      --text: #1b1b1b;
+      --muted: #5d5d5d;
+      --line: #dce2e8;
+      --accent: #0067c0;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #15191f;
+        --panel: #20252c;
+        --text: #f3f3f3;
+        --muted: #aab3bd;
+        --line: #343b44;
+        --accent: #60cdff;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    main { max-width: 1500px; margin: 0 auto; padding: 32px 24px 64px; }
+    h1 { margin: 0 0 8px; font-size: 28px; font-weight: 600; }
+    p { margin: 0 0 28px; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    figure {
+      margin: 0;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    img { display: block; width: 100%; height: auto; }
+    figcaption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-top: 1px solid var(--line);
+    }
+    figcaption strong { font-weight: 600; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wide { grid-column: 1 / -1; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>HWInfo · Windows 11 GUI 草图</h1>
+    <p>按 Windows 11 / Fluent 2 规范制作；使用 mock 数据，仅用于视觉评审，不是正式 GUI。</p>
+    <div class="grid">
+      <figure>
+        <a href="out/01-overview-light.png"><img src="out/01-overview-light.png" alt="总览浅色" /></a>
+        <figcaption><strong>01 · 总览 / 浅色</strong><a href="out/01-overview-light.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/02-cpu-detail-light.png"><img src="out/02-cpu-detail-light.png" alt="处理器详情浅色" /></a>
+        <figcaption><strong>02 · 处理器详情 / 浅色</strong><a href="out/02-cpu-detail-light.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/03-settings-light.png"><img src="out/03-settings-light.png" alt="设置浅色" /></a>
+        <figcaption><strong>03 · 设置 / 浅色</strong><a href="out/03-settings-light.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/04-overview-dark.png"><img src="out/04-overview-dark.png" alt="总览深色" /></a>
+        <figcaption><strong>04 · 总览 / 深色</strong><a href="out/04-overview-dark.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/05-overview-compact.png"><img src="out/05-overview-compact.png" alt="紧凑窗口" /></a>
+        <figcaption><strong>05 · 紧凑窗口 / 图标导航</strong><a href="out/05-overview-compact.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/06-overview-large-text.png"><img src="out/06-overview-large-text.png" alt="总览大字内容精简" /></a>
+        <figcaption><strong>06 · 总览 / 大字 + 内容精简</strong><a href="out/06-overview-large-text.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/07-cpu-detail-large-text.png"><img src="out/07-cpu-detail-large-text.png" alt="处理器详情大字" /></a>
+        <figcaption><strong>07 · 处理器详情 / 大字</strong><a href="out/07-cpu-detail-large-text.png">打开原图</a></figcaption>
+      </figure>
+      <figure>
+        <a href="out/08-overview-multi-device.png"><img src="out/08-overview-multi-device.png" alt="总览多设备分组" /></a>
+        <figcaption><strong>08 · 总览 / 多设备分组</strong><a href="out/08-overview-multi-device.png">打开原图</a></figcaption>
+      </figure>
+      <figure class="wide">
+        <a href="out/00-contact-sheet.png"><img src="out/00-contact-sheet.png" alt="全部草图总览" /></a>
+        <figcaption><strong>全部草图总览</strong><a href="out/00-contact-sheet.png">打开总图</a></figcaption>
+      </figure>
+    </div>
+  </main>
+</body>
+</html>

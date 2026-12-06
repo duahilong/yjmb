@@ -42,7 +42,7 @@ class MotherboardCollector(BaseCollector):
             "型号": (board.Product or "").strip() if board else None,
             "版本": (board.Version or "").strip() if board else None,
             "序列号": (board.SerialNumber or "").strip() if board else None,
-            "芯片组": self._get_chipset(c),
+            "芯片组": self._get_chipset(c, board.Product if board else None),
             "BIOS_厂商": (bios.Manufacturer or "").strip() if bios else None,
             "BIOS_版本": (bios.SMBIOSBIOSVersion or "").strip() if bios else None,
             "BIOS_日期": parse_wmi_date_only(bios.ReleaseDate) if bios else None,
@@ -58,7 +58,7 @@ class MotherboardCollector(BaseCollector):
     def get_brief_fields(self) -> list[str]:
         return ["厂商", "型号", "BIOS_版本"]
 
-    def _get_chipset(self, c) -> str | None:
+    def _get_chipset(self, c, board_model: str | None = None) -> str | None:
         """通过注册表扫描 PCI 设备中的 LPC/ISA 桥接设备推断芯片组（快速，<50ms）"""
         import winreg
 
@@ -99,10 +99,18 @@ class MotherboardCollector(BaseCollector):
                 # 读取 DeviceDesc 确认是 LPC/ISA 桥接设备
                 desc = self._read_device_desc(subkey_name)
                 if desc and self._is_chipset_description(desc):
-                    return desc
+                    chipset = self._chipset_from_pci_id(is_intel, dev_id, desc)
+                    if board_model and chipset in ("Intel LPC / eSPI", "AMD FCH"):
+                        inferred = self._infer_chipset_from_model(board_model)
+                        if inferred:
+                            return inferred
+                    return chipset
         finally:
             winreg.CloseKey(pci_key)
 
+        inferred = self._infer_chipset_from_model(board_model)
+        if inferred:
+            return inferred
         return self._get_chipset_fallback(c)
 
     def _get_chipset_fallback(self, c) -> str | None:
@@ -116,6 +124,52 @@ class MotherboardCollector(BaseCollector):
         except Exception:
             pass
         return None
+
+    @staticmethod
+    def _infer_chipset_from_model(board_model: str | None) -> str | None:
+        if not board_model:
+            return None
+        import re
+        upper = str(board_model).upper()
+        for token in ("X870E", "X670E", "B650E", "B650", "X570", "B550", "A520"):
+            if token in upper:
+                return f"AMD {token}"
+        match = re.search(r"(?:Z|B|H|X)\d{3}", upper)
+        if match:
+            return f"Intel {match.group(0)}"
+        return None
+
+    @staticmethod
+    def _normalize_chipset_name(name: str | None) -> str | None:
+        if not name:
+            return None
+        text = str(name).strip()
+        upper = text.upper()
+        import re
+        for token in ("X870E", "X670E", "B650E", "B650", "X570", "B550", "A520"):
+            if token in upper:
+                return f"AMD {token}"
+        match = re.search(r"(?:Z|B|H|X)\d{3}", upper)
+        if match:
+            return f"Intel {match.group(0)}"
+        if "FCH" in upper:
+            return "AMD FCH"
+        if "LPC" in upper or "ESPI" in upper:
+            return "Intel LPC / eSPI"
+        return text
+
+    @classmethod
+    def _chipset_from_pci_id(cls, is_intel: bool, dev_id: int, fallback: str) -> str:
+        """Prefer pci.ids device name over the generic Windows controller description."""
+        try:
+            from utils.pci_ids import get_pci_db
+            vendor = "8086" if is_intel else "1022"
+            name = get_pci_db().get_device(vendor, f"{dev_id:04X}")
+            if name:
+                return cls._normalize_chipset_name(name) or fallback
+        except Exception:
+            pass
+        return cls._normalize_chipset_name(fallback) or fallback
 
     @staticmethod
     def _extract_dev_id(pci_key_upper: str) -> int | None:

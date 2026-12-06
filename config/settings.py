@@ -8,6 +8,12 @@ import sys
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def get_default_config_path() -> str:
+    """默认配置路径：源码取项目目录，打包取 _MEIPASS。"""
+    root = getattr(sys, "_MEIPASS", None) or _PROJECT_ROOT
+    return os.path.join(root, "config", "default.yaml")
+
+
 def get_user_config_path() -> str:
     """
     用户配置文件路径：
@@ -35,7 +41,7 @@ class Settings:
     def _load(self, config_path: str = None) -> None:
         """加载配置文件"""
         # 1. 加载默认配置
-        default_path = os.path.join(_PROJECT_ROOT, "config", "default.yaml")
+        default_path = get_default_config_path()
         self._config = self._load_yaml(default_path) or {}
 
         # 2. 加载用户配置（覆盖默认）

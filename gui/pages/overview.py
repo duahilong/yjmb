@@ -1,56 +1,1011 @@
-"""
-gui/pages/overview.py - 单屏画板页
+"""Fluent 2 hardware overview page.
 
-QScrollArea 只负责兜底：字号自适应已经保证一屏放下，
-只有搜索结果超长时才会出现滚动条。
+The page keeps the large-type overview layout while showing every collected
+device.  Category cards are clickable and emit their stable category key so the
+shell can navigate to the matching detail page.
 """
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
+from __future__ import annotations
 
-from gui.board import BoardWidget
+import socket
+from collections.abc import Callable
+
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from core.constants import CATEGORY_LABELS
+from core.manager import CollectResult
+from gui import theme, values
+from gui.components import Card, DeviceGroupCard, InfoBar, MetricCard, StatusPill
+
+
+_LEFT_CATEGORIES = ("cpu", "memory", "gpu", "storage")
+_RIGHT_CATEGORIES = ("os", "motherboard", "network", "audio")
+_DEVICE_CATEGORIES = frozenset({
+    "memory", "gpu", "storage", "network", "audio", "monitor",
+})
+
+
+def _text(record, key: str, default: str = values.MISSING) -> str:
+    """Read one scalar field without leaking None into the UI."""
+    if not isinstance(record, dict):
+        return default
+    value = record.get(key)
+    if value is None or value == "":
+        return default
+    return values.human(value)
+
+
+def _field(record, key: str) -> str:
+    value = record.get(key) if isinstance(record, dict) else None
+    return values.field_value(key, value)
+
+
+def _join(*parts) -> str:
+    kept = []
+    for part in parts:
+        if part is None:
+            continue
+        text = str(part).strip()
+        if text and text != values.MISSING:
+            kept.append(text)
+    return " · ".join(kept)
+
+
+def _count(value, unit: str) -> str:
+    if value is None or value == "":
+        return values.MISSING
+    return f"{values.human(value)} {unit}"
+
+
+def _cl(record) -> str:
+    value = _text(record, "CL")
+    return values.MISSING if value == values.MISSING else f"CL {value}"
+
+
+def _capacity_text(value) -> str:
+    """Format a GB value, switching to TB for large disks."""
+    if value is None or value == "":
+        return values.MISSING
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return values.human(value)
+    if number >= 1024:
+        return f"{number / 1024:.2f}".rstrip("0").rstrip(".") + " TB"
+    return f"{number:.1f}".rstrip("0").rstrip(".") + " GB"
+
+
+def _sum_capacity(records: list[dict]) -> float:
+    total = 0.0
+    for record in records:
+        try:
+            total += float(record.get("容量_GB") or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _sum_used(records: list[dict]) -> float:
+    total = 0.0
+    for record in records:
+        try:
+            used, _total = values.disk_usage(record)
+            total += used
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def _status_kind(status) -> str:
+    text = "" if status is None else str(status).strip()
+    if not text or text in ("未知", "未知状态"):
+        return "off"
+    if any(word in text for word in (
+        "未连接", "断开", "停用", "禁用", "不存在", "故障", "失败",
+    )):
+        return "off"
+    if any(word in text for word in (
+        "已连接", "连接", "活动", "正常", "运行", "已启用", "OK",
+    )):
+        return "ok"
+    return "warn"
+
+
+def _search_value(value) -> str:
+    """Flatten collector data for case-insensitive overview search."""
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        parts = []
+        for key, item in value.items():
+            if str(key).startswith("_"):
+                continue
+            parts.append(values.field_label(str(key)))
+            parts.append(_search_value(item))
+        return " ".join(parts)
+    if isinstance(value, (list, tuple)):
+        return " ".join(_search_value(item) for item in value)
+    return values.human(value)
+
+
+def _matches(query: str, text: str) -> bool:
+    query = query.strip().casefold()
+    if not query:
+        return True
+    lowered = text.casefold()
+    if query in lowered:
+        return True
+    compact_query = "".join(query.split())
+    return bool(compact_query) and compact_query in "".join(lowered.split())
+
+
+def _host_name() -> str:
+    try:
+        return socket.gethostname() or "本机"
+    except OSError:
+        return "本机"
+
+
+def _error_lines(errors) -> list[str]:
+    lines = []
+    for error in errors or []:
+        if isinstance(error, dict):
+            module = error.get("模块") or error.get("category") or "未知类别"
+            module = CATEGORY_LABELS.get(str(module), str(module))
+            message = error.get("错误") or error.get("message") or str(error)
+            lines.append(f"{module}：{message}")
+        else:
+            lines.append(str(error))
+    return lines
+
+
+def _warning_lines(warnings) -> list[str]:
+    lines = []
+    for warning in warnings or []:
+        if isinstance(warning, dict):
+            message = warning.get("警告") or warning.get("message") or str(warning)
+            lines.append(str(message))
+        else:
+            lines.append(str(warning))
+    return lines
+
+
+def _clear_layout(layout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.deleteLater()
+
+
+def _plain_labels(widget: QWidget) -> None:
+    for label in widget.findChildren(QLabel):
+        label.setTextFormat(Qt.TextFormat.PlainText)
+
+
+class _ClickRelay(QObject):
+    """Forward clicks from a card's labels and rows to the page signal."""
+
+    def __init__(self, target: QWidget, category: str,
+                 callback: Callable[[str], None]):
+        super().__init__(target)
+        self.target = target
+        self.category = category
+        self.callback = callback
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt API
+        if (event.type() == QEvent.Type.MouseButtonRelease
+                and event.button() == Qt.MouseButton.LeftButton):
+            self.callback(self.category)
+            event.accept()
+            return True
+        if (event.type() == QEvent.Type.KeyPress and watched is self.target
+                and event.key() in (
+                    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space,
+                )):
+            self.callback(self.category)
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
+
+
+def _bind_clickable(widget: QWidget, category: str,
+                    callback: Callable[[str], None]) -> None:
+    relay = getattr(widget, "_overview_click_relay", None)
+    if relay is None:
+        relay = _ClickRelay(widget, category, callback)
+        widget._overview_click_relay = relay  # type: ignore[attr-defined]
+    else:
+        relay.category = category
+        relay.callback = callback
+
+    label = CATEGORY_LABELS.get(category, category)
+    widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
+    widget.setToolTip(f"点击查看{label}详情")
+    widget.setAccessibleName(f"{label}，点击查看详情")
+    widget.installEventFilter(relay)
+    for child in widget.findChildren(QWidget):
+        child.installEventFilter(relay)
+        child.setCursor(Qt.CursorShape.PointingHandCursor)
+        child.setToolTip(f"点击查看{label}详情")
+
+
+class _ClickableDeviceGroupCard(DeviceGroupCard):
+    def __init__(self, key: str, callback: Callable[[str], None], parent=None):
+        super().__init__(CATEGORY_LABELS.get(key, key), key, "", parent)
+        self._category_key = key
+        self._click_callback = callback
+        self.summary_label.setWordWrap(True)
+        _bind_clickable(self, key, callback)
+
+    def set_devices(self, devices: list[tuple[str, str, str]]) -> None:
+        super().set_devices(devices)
+        _plain_labels(self)
+        # Long part numbers must wrap instead of forcing the panel wider than
+        # its viewport.  Ignoring horizontal size hints keeps the 14–15px type.
+        for label in self.findChildren(QLabel):
+            if label.objectName() == "deviceName":
+                label.setMinimumWidth(0)
+                label.setSizePolicy(
+                    QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+                )
+            elif label.objectName() == "deviceSpec":
+                label.setMinimumWidth(0)
+                label.setSizePolicy(
+                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+                )
+        self.summary_label.setMinimumWidth(0)
+        _bind_clickable(self, self._category_key, self._click_callback)
+
+
+class _GroupPanel(QWidget):
+    """Compact overview column; the page owns the only vertical scroll area."""
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.setProperty("role", "groupPanel")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(theme.sp(8))
+
+        header = QHBoxLayout()
+        header.setSpacing(theme.sp(8))
+        heading = QLabel(title)
+        heading.setObjectName("sectionTitle")
+        header.addWidget(heading)
+        header.addStretch(1)
+        self.summary_label = QLabel()
+        self.summary_label.setObjectName("muted")
+        self.summary_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        header.addWidget(self.summary_label)
+        root.addLayout(header)
+
+        self._cards_layout = QVBoxLayout()
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
+        self._cards_layout.setSpacing(theme.sp(8))
+        root.addLayout(self._cards_layout)
+        root.addStretch(1)
+
+    def set_cards(self, cards: list[DeviceGroupCard]) -> None:
+        _clear_layout(self._cards_layout)
+        for card in cards:
+            self._cards_layout.addWidget(card)
+        if not cards:
+            empty = QLabel("暂无类别数据")
+            empty.setObjectName("muted")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setContentsMargins(0, theme.sp(16), 0, theme.sp(16))
+            self._cards_layout.addWidget(empty)
+        self.summary_label.setText(
+            f"{len(cards)} 个类别" if cards else "暂无类别"
+        )
 
 
 class OverviewPage(QWidget):
-    """单屏硬件信息画板"""
+    """Large-type, two-column summary of all collected hardware."""
+
+    category_selected = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("overviewPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
-        self.board = BoardWidget()
+        self._data: dict = {}
+        self._errors: list = []
+        self._warnings: list[str] = []
+        self._elapsed = 0.0
+        self._has_result = False
+        self._pending: list[str] = []
+        self._query = ""
+        self._closed = False
+        self._hostname = _host_name()
 
-        self._scroll = QScrollArea()
-        self._scroll.setObjectName("boardScroll")
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setWidget(self.board)
+        self._build_ui()
+        self._apply_local_style()
+        self._render()
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        lay.addWidget(self._scroll)
+    # ------------------------------------------------------------ public API
 
-    # ------------------------------------------------------------ 数据
-
-    def set_data(self, data: dict | None) -> None:
-        self.board.set_data(data)
+    def set_result(self, result: CollectResult) -> None:
+        if result is None:
+            self.clear_result()
+            return
+        self._data = dict(getattr(result, "data", {}) or {})
+        self._errors = list(getattr(result, "errors", []) or [])
+        warnings = list(getattr(result, "warnings", []) or [])
+        for record in self._data.values():
+            warnings.extend(values.warnings(record))
+        self._warnings = []
+        seen_warnings = set()
+        for warning in warnings:
+            key = str(warning)
+            if key not in seen_warnings:
+                seen_warnings.add(key)
+                self._warnings.append(warning)
+        try:
+            self._elapsed = float(getattr(result, "elapsed_seconds", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            self._elapsed = 0.0
+        self._has_result = True
+        self._pending = []
+        self._closed = False
+        self._render()
 
     def update_category(self, name: str, data) -> None:
-        self.board.update_category(name, data)
+        if data is None:
+            self._data.pop(name, None)
+        elif isinstance(data, dict):
+            self._data[name] = dict(data)
+        elif isinstance(data, list):
+            field = values.list_field(name) or "设备列表"
+            self._data[name] = {field: data}
+        else:
+            return
+        self._pending = [item for item in self._pending if item != name]
+        self._closed = False
+        self._render()
 
     def set_pending(self, categories: list[str] | None) -> None:
-        self.board.set_pending(categories)
+        pending = list(categories or [])
+        if pending:
+            # A new collection invalidates diagnostics from the previous run,
+            # while already displayed hardware data remains visible.
+            self._errors = []
+            self._warnings = []
+            self._elapsed = 0.0
+            self._has_result = False
+            self._closed = False
+        self._pending = pending
+        self._render()
 
-    # ------------------------------------------------------------ 视图开关
+    def set_search(self, query: str) -> None:
+        query = query or ""
+        if query == self._query:
+            return
+        self._query = query
+        self._render()
 
-    def set_mode(self, mode: str) -> None:
-        self.board.set_mode(mode)
+    def clear_result(self) -> None:
+        self._data = {}
+        self._errors = []
+        self._warnings = []
+        self._elapsed = 0.0
+        self._has_result = False
+        self._pending = []
+        self._closed = True
+        self._render()
 
-    def set_labels(self, labels: bool) -> None:
-        self.board.set_labels(labels)
+    def show_error(self, message: str) -> None:
+        """Compatibility hook for collection-level failures from the shell."""
+        if not message:
+            return
+        self._errors.append({"模块": "采集", "错误": str(message)})
+        self._pending = []
+        self._closed = False
+        self._render()
 
-    def set_query(self, query: str) -> None:
-        self.board.set_query(query)
+    # ------------------------------------------------------------ UI construction
 
-    def layout_metrics(self) -> dict:
-        return self.board.layout_metrics()
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("overviewScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+        self._content = QWidget()
+        self._content.setObjectName("overviewContent")
+        self._content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        content_layout = QVBoxLayout(self._content)
+        self._content_layout = content_layout
+        content_layout.setContentsMargins(
+            theme.sp(24), theme.sp(16), theme.sp(24), theme.sp(20)
+        )
+        content_layout.setSpacing(theme.sp(10))
+
+        header = QVBoxLayout()
+        header.setSpacing(theme.sp(5))
+        title_row = QHBoxLayout()
+        title_row.setSpacing(theme.sp(12))
+        self._title_label = QLabel(f"本机 · {self._hostname}")
+        self._title_label.setObjectName("pageTitle")
+        self._title_label.setWordWrap(True)
+        title_row.addWidget(self._title_label, 1)
+        self._status_pill = StatusPill("暂无数据", "off")
+        self._status_pill.setAlignment(
+            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        title_row.addWidget(self._status_pill, 0, Qt.AlignmentFlag.AlignTop)
+        header.addLayout(title_row)
+
+        self._host_summary = QLabel()
+        self._host_summary.setObjectName("pageSubtitle")
+        self._host_summary.setWordWrap(True)
+        header.addWidget(self._host_summary)
+
+        self._meta_label = QLabel()
+        self._meta_label.setObjectName("overviewMeta")
+        self._meta_label.setWordWrap(True)
+        header.addWidget(self._meta_label)
+        content_layout.addLayout(header)
+
+        self._alerts_scroll = QScrollArea()
+        self._alerts_scroll.setObjectName("alertsScroll")
+        self._alerts_scroll.setWidgetResizable(True)
+        self._alerts_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._alerts_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._alerts_scroll.setMaximumHeight(theme.sp(132))
+        self._alerts_host = QWidget()
+        self._alerts_host.setObjectName("alertsHost")
+        self._alerts_layout = QVBoxLayout(self._alerts_host)
+        self._alerts_layout.setContentsMargins(0, 0, 0, 0)
+        self._alerts_layout.setSpacing(theme.sp(8))
+        self._alerts_scroll.setWidget(self._alerts_host)
+        self._alerts_scroll.hide()
+        content_layout.addWidget(self._alerts_scroll)
+
+        metrics_row = QHBoxLayout()
+        metrics_row.setSpacing(theme.sp(12))
+        self._metric_cards: dict[str, MetricCard] = {}
+        metric_specs = (
+            ("cpu", "cpu", "处理器", False),
+            ("memory", "memory", "内存", True),
+            ("gpu", "gpu", "显卡", False),
+            ("storage", "storage", "存储", True),
+        )
+        for category, icon, title, has_progress in metric_specs:
+            card = MetricCard(
+                icon,
+                title,
+                "—",
+                "暂无数据",
+                progress=0.0 if has_progress else None,
+                progress_label="使用率 —" if has_progress else "",
+            )
+            card.setProperty("category", category)
+            _plain_labels(card)
+            _bind_clickable(card, category, self.category_selected.emit)
+            self._metric_cards[category] = card
+            metrics_row.addWidget(card, 1)
+        content_layout.addLayout(metrics_row)
+
+        panels_row = QHBoxLayout()
+        panels_row.setSpacing(theme.sp(14))
+        self._left_panel = _GroupPanel("核心硬件")
+        self._right_panel = _GroupPanel("系统与外设")
+        panels_row.addWidget(self._left_panel, 1)
+        panels_row.addWidget(self._right_panel, 1)
+        content_layout.addLayout(panels_row)
+        self._panels_row = panels_row
+
+        self._empty_card = Card()
+        self._empty_card.setProperty("role", "emptyCard")
+        self._empty_card.setMinimumHeight(theme.sp(220))
+        empty_layout = self._empty_card.layout()
+        empty_layout.addStretch(1)
+        self._empty_title = QLabel()
+        self._empty_title.setObjectName("emptyTitle")
+        self._empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_title.setWordWrap(True)
+        empty_layout.addWidget(self._empty_title)
+        self._empty_detail = QLabel()
+        self._empty_detail.setObjectName("pageSubtitle")
+        self._empty_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_detail.setWordWrap(True)
+        empty_layout.addWidget(self._empty_detail)
+        empty_layout.addStretch(1)
+        self._empty_card.hide()
+        content_layout.addWidget(self._empty_card)
+        content_layout.addStretch(1)
+
+        self._scroll.setWidget(self._content)
+        root.addWidget(self._scroll)
+
+    def _apply_local_style(self) -> None:
+        # Keep overview typography at the Fluent large-type sizes even though
+        # some shared component object names default to a more compact 13px.
+        self.setStyleSheet(f"""
+            QWidget#overviewPage, QWidget#overviewContent, QWidget#groupPanel {{
+                background-color: {theme.P['layer']};
+            }}
+            QLabel#pageTitle {{
+                font-size: {theme.sp(28)}px; font-weight: 600; color: {theme.P['text']};
+            }}
+            QLabel#pageSubtitle, QLabel#overviewBody {{
+                font-size: {theme.sp(15)}px; color: {theme.P['text2']};
+            }}
+            QLabel#overviewMeta {{
+                font-size: {theme.sp(14)}px; color: {theme.P['text2']};
+            }}
+            QLabel#sectionTitle {{
+                font-size: {theme.sp(18)}px; font-weight: 600; color: {theme.P['text']};
+            }}
+            QLabel#emptyTitle {{
+                font-size: {theme.sp(18)}px; font-weight: 600; color: {theme.P['text']};
+            }}
+            QLabel#metricLabel, QLabel#metricSubtitle {{
+                font-size: {theme.sp(14)}px; color: {theme.P['text2']};
+            }}
+            QLabel#metricValue {{
+                font-size: {theme.sp(30)}px; font-weight: 600; color: {theme.P['text']};
+            }}
+            QLabel#cardTitle {{
+                font-size: {theme.sp(15)}px; font-weight: 600; color: {theme.P['text']};
+            }}
+            QLabel#deviceName {{
+                font-size: {theme.sp(14)}px; color: {theme.P['text']};
+            }}
+            QLabel#deviceSpec, QLabel#muted {{
+                font-size: {theme.sp(13)}px; color: {theme.P['text2']};
+            }}
+            QLabel#statusPill {{
+                font-size: {theme.sp(14)}px; font-weight: 600;
+            }}
+        """)
+
+    # ------------------------------------------------------------ rendering
+
+    def _render(self) -> None:
+        self._render_header()
+        self._render_alerts()
+        self._render_metrics()
+        self._render_panels()
+        QTimer.singleShot(0, self._fit_content)
+
+    def _fit_content(self) -> None:
+        self._content_layout.activate()
+        self._content.setMinimumHeight(self._content_layout.sizeHint().height())
+
+    def _record(self, category: str):
+        record = self._data.get(category)
+        if isinstance(record, list):
+            return {values.list_field(category) or "设备列表": record}
+        return record if isinstance(record, dict) else None
+
+    def _render_header(self) -> None:
+        motherboard = self._record("motherboard") or {}
+        os_record = self._record("os") or {}
+        board_name = _join(
+            _text(motherboard, "厂商"), _text(motherboard, "型号")
+        ) or "主板 —"
+        os_name = _text(os_record, "系统名称", "系统 —")
+        self._host_summary.setText(f"{board_name} · {os_name}")
+
+        elapsed = f"{self._elapsed:.2f} 秒" if self._has_result else "—"
+        self._meta_label.setText(
+            f"耗时 {elapsed} · 错误 {len(self._errors)} · 警告 {len(self._warnings)}"
+        )
+
+        if self._pending:
+            self._status_pill.setText(f"正在采集 {len(self._pending)} 类")
+            self._status_pill.set_kind("off")
+        elif self._errors:
+            self._status_pill.setText("采集完成 · 有错误")
+            self._status_pill.set_kind("err")
+        elif self._warnings:
+            self._status_pill.setText("采集完成 · 有警告")
+            self._status_pill.set_kind("warn")
+        elif self._closed:
+            self._status_pill.setText("已关闭全部类别")
+            self._status_pill.set_kind("off")
+        elif any(self._data.values()):
+            self._status_pill.setText("采集完成")
+            self._status_pill.set_kind("ok")
+        else:
+            self._status_pill.setText("暂无数据")
+            self._status_pill.set_kind("off")
+
+    def _render_alerts(self) -> None:
+        _clear_layout(self._alerts_layout)
+        messages = []
+        errors = _error_lines(self._errors)
+        warnings = _warning_lines(self._warnings)
+        if errors:
+            messages.append((
+                f"采集错误（{len(errors)}）\n" + "\n".join(
+                    f"• {line}" for line in errors
+                ),
+                "err",
+            ))
+        if warnings:
+            messages.append((
+                f"采集警告（{len(warnings)}）\n" + "\n".join(
+                    f"• {line}" for line in warnings
+                ),
+                "warn",
+            ))
+        for message, kind in messages:
+            bar = InfoBar(message, kind)
+            bar.message_label.setTextFormat(Qt.TextFormat.PlainText)
+            self._alerts_layout.addWidget(bar)
+        self._alerts_layout.addStretch(1)
+        self._alerts_scroll.setVisible(bool(messages))
+
+    def _render_metrics(self) -> None:
+        self._render_cpu_metric()
+        self._render_memory_metric()
+        self._render_gpu_metric()
+        self._render_storage_metric()
+
+    def _metric_fallback(self, category: str, pending_text: str) -> tuple[str, str]:
+        if category in self._pending:
+            return "…", pending_text
+        return "—", "暂无数据"
+
+    def _render_cpu_metric(self) -> None:
+        card = self._metric_cards["cpu"]
+        record = self._record("cpu")
+        if not record:
+            value, subtitle = self._metric_fallback("cpu", "正在采集处理器")
+            card.set_data(value, subtitle)
+            return
+        cores = _count(record.get("核心数"), "核")
+        threads = _count(record.get("线程数"), "线程")
+        frequency = _field(record, "基础频率_MHz")
+        value = cores if cores != values.MISSING else "—"
+        subtitle = _join(threads, frequency) or _text(record, "名称", "暂无数据")
+        if "cpu" in self._pending:
+            subtitle = _join(subtitle, "更新中")
+        card.set_data(value, subtitle)
+
+    def _render_memory_metric(self) -> None:
+        card = self._metric_cards["memory"]
+        record = self._record("memory")
+        if not record:
+            value, subtitle = self._metric_fallback("memory", "正在采集内存")
+            card.set_data(value, subtitle, 0.0, "使用率 —")
+            return
+        total = record.get("总容量_GB")
+        used = record.get("已使用_GB")
+        sticks = values.items(record, "memory")
+        subtitle = _join(
+            _count(len(sticks), "条") if "内存条" in record else "",
+            _text(record, "通道模式"),
+        )
+        if not subtitle:
+            subtitle = "内存摘要"
+        if "memory" in self._pending:
+            subtitle = _join(subtitle, "更新中")
+        progress_label = (
+            f"已用 {values.gb(used)} / {values.gb(total)}"
+            if total is not None and used is not None else "使用率 —"
+        )
+        card.set_data(
+            values.field_value("总容量_GB", total),
+            subtitle,
+            values.fraction(used, total),
+            progress_label,
+        )
+
+    def _render_gpu_metric(self) -> None:
+        card = self._metric_cards["gpu"]
+        record = self._record("gpu")
+        gpus = values.items(record, "gpu")
+        if not gpus:
+            value, subtitle = self._metric_fallback("gpu", "正在采集显卡")
+            card.set_data(value, subtitle)
+            return
+        primary = values.pick_primary_gpu(gpus) or gpus[0]
+        value = values.mb_to_gb(primary.get("显存_MB"))
+        if value == values.MISSING:
+            value = _count(len(gpus), "张")
+        subtitle = _join(
+            _text(primary, "名称", "显卡"), _text(primary, "类型")
+        )
+        if "gpu" in self._pending:
+            subtitle = _join(subtitle, "更新中")
+        card.set_data(value, subtitle)
+
+    def _render_storage_metric(self) -> None:
+        card = self._metric_cards["storage"]
+        record = self._record("storage")
+        disks = values.items(record, "storage")
+        if not disks:
+            value, subtitle = self._metric_fallback("storage", "正在采集存储")
+            card.set_data(value, subtitle, 0.0, "使用率 —")
+            return
+        total = _sum_capacity(disks)
+        used = _sum_used(disks)
+        subtitle = _join(
+            _count(len(disks), "块磁盘"), f"已用 {_capacity_text(used)}"
+        )
+        if "storage" in self._pending:
+            subtitle = _join(subtitle, "更新中")
+        card.set_data(
+            _capacity_text(total),
+            subtitle,
+            values.fraction(used, total),
+            f"已用 {_capacity_text(used)} / {_capacity_text(total)}",
+        )
+
+    def _render_panels(self) -> None:
+        left_cards = []
+        right_cards = []
+        for category in _LEFT_CATEGORIES:
+            card = self._build_category_card(category)
+            if card is not None:
+                left_cards.append(card)
+        for category in _RIGHT_CATEGORIES:
+            card = self._build_category_card(category)
+            if card is not None:
+                right_cards.append(card)
+
+        self._left_panel.set_cards(left_cards)
+        self._right_panel.set_cards(right_cards)
+        has_cards = bool(left_cards or right_cards)
+        self._panels_row.setEnabled(has_cards)
+        for index in range(self._panels_row.count()):
+            widget = self._panels_row.itemAt(index).widget()
+            if widget is not None:
+                widget.setVisible(has_cards)
+
+        if has_cards:
+            self._empty_card.hide()
+            return
+
+        self._empty_card.show()
+        if self._closed:
+            title = "已关闭全部类别"
+            detail = "请在设置中启用类别后重新采集。"
+        elif self._query.strip() and any(self._data.values()):
+            title = "未找到匹配内容"
+            detail = f"没有与“{self._query.strip()}”匹配的硬件信息。"
+        elif self._errors:
+            title = "采集失败"
+            detail = "请查看上方错误信息，然后重新采集。"
+        elif self._pending:
+            title = "正在采集"
+            detail = "硬件信息采集完成后将显示在这里。"
+        else:
+            title = "暂无采集数据"
+            detail = "请点击刷新按钮开始采集。"
+        self._empty_title.setText(title)
+        self._empty_detail.setText(detail)
+
+    # ------------------------------------------------------------ category cards
+
+    def _build_category_card(self, category: str) -> _ClickableDeviceGroupCard | None:
+        record = self._record(category)
+        pending = category in self._pending
+        if record is None and not pending:
+            return None
+
+        if not record:
+            if not pending:
+                return None
+            summary = "采集中"
+            devices = [("正在采集…", "", "off")]
+        else:
+            summary, devices = self._category_content(category, record)
+            if not devices:
+                summary = _join(summary, "采集中" if pending else "")
+                devices = [("正在采集…" if pending else "暂无数据", summary, "off")]
+                summary = "采集中" if pending else "暂无数据"
+            elif pending:
+                summary = _join(summary, "采集中")
+
+        query = self._query.strip()
+        if query:
+            category_text = (
+                f"{CATEGORY_LABELS.get(category, category)} {category} {summary}"
+            )
+            if _matches(query, category_text):
+                pass
+            elif category in _DEVICE_CATEGORIES:
+                raw_devices = values.items(record, category)
+                if len(raw_devices) == len(devices):
+                    devices = [
+                        device for device, raw in zip(devices, raw_devices)
+                        if _matches(
+                            query,
+                            f"{device[0]} {device[1]} {_search_value(raw)}",
+                        )
+                    ]
+                else:
+                    devices = [
+                        device for device in devices
+                        if _matches(query, f"{device[0]} {device[1]}")
+                    ]
+                if not devices:
+                    return None
+                summary = f"{len(devices)} 个匹配"
+            else:
+                if not _matches(query, _search_value(record)):
+                    return None
+                summary = "1 个匹配"
+
+        card = _ClickableDeviceGroupCard(category, self.category_selected.emit)
+        card.set_summary(summary)
+        card.set_devices(devices)
+        return card
+
+    @staticmethod
+    def _category_content(category: str, record: dict) -> tuple[str, list[tuple[str, str, str]]]:
+        if category == "cpu":
+            summary = _join(
+                _count(record.get("核心数"), "核"),
+                _count(record.get("线程数"), "线程"),
+            ) or "处理器"
+            spec = _join(summary if summary != "处理器" else "",
+                         _field(record, "基础频率_MHz"))
+            return summary, [(_text(record, "名称", "处理器"), spec, "ok")]
+
+        if category == "os":
+            summary = _text(record, "系统架构", "系统信息")
+            username = _text(record, "用户名")
+            spec = _join(
+                _field(record, "版本号"),
+                f"用户 {username}" if username != values.MISSING else "",
+            )
+            return summary, [(_text(record, "系统名称", "操作系统"), spec, "ok")]
+
+        if category == "motherboard":
+            bios = _field(record, "BIOS_版本")
+            summary = _text(record, "芯片组", "") or (
+                f"BIOS {bios}" if bios != values.MISSING else "主板信息"
+            )
+            name = _join(_text(record, "厂商"), _text(record, "型号")) or "主板"
+            spec = _join(
+                f"BIOS {bios}" if bios != values.MISSING else "",
+                f"UEFI {_field(record, 'UEFI')}"
+                if _field(record, "UEFI") != values.MISSING else "",
+            )
+            return summary, [(name, spec, "ok")]
+
+        if category == "memory":
+            sticks = values.items(record, "memory")
+            summary = _join(
+                _field(record, "总容量_GB"), _text(record, "通道模式")
+            ) or _count(len(sticks), "条内存")
+            devices = []
+            for index, stick in enumerate(sticks, start=1):
+                name = values.memory_device_name(stick, index)
+                spec = _join(
+                    _field(stick, "容量_GB"),
+                    _field(stick, "频率_MHz"),
+                    _cl(stick),
+                )
+                devices.append((name, spec, "ok"))
+            if not devices and record:
+                devices = [("暂无内存条信息", summary, "off")]
+            return summary, devices
+
+        if category == "gpu":
+            gpus = values.items(record, "gpu")
+            dedicated = sum(
+                1 for gpu in gpus if _text(gpu, "类型") in ("独显", "独立")
+            )
+            integrated = sum(
+                1 for gpu in gpus if _text(gpu, "类型") == "核显"
+            )
+            if len(gpus) > 1:
+                summary = f"{len(gpus)} 张 · 独显 {dedicated} / 核显 {integrated}"
+            else:
+                summary = _join(_count(len(gpus), "张"), _text(gpus[0], "类型")) \
+                    if gpus else "0 张"
+            devices = [
+                (
+                    _text(gpu, "名称", f"显卡 {index}"),
+                    _join(_field(gpu, "显存_MB"), _text(gpu, "类型")),
+                    _status_kind(gpu.get("状态")),
+                )
+                for index, gpu in enumerate(gpus, start=1)
+            ]
+            return summary, devices
+
+        if category == "storage":
+            disks = values.items(record, "storage")
+            summary = _join(
+                _count(len(disks), "块磁盘"), _capacity_text(_sum_capacity(disks))
+            ) or "0 块磁盘"
+            devices = [
+                (
+                    _text(disk, "型号", f"磁盘 {index}"),
+                    _join(
+                        _field(disk, "容量_GB"),
+                        _text(disk, "接口"),
+                        _text(disk, "类型"),
+                    ),
+                    "ok",
+                )
+                for index, disk in enumerate(disks, start=1)
+            ]
+            return summary, devices
+
+        if category == "network":
+            adapters = values.items(record, "network")
+            connected = sum(
+                1 for adapter in adapters
+                if _status_kind(adapter.get("状态")) == "ok"
+            )
+            summary = f"{connected} / {len(adapters)} 已连接"
+            devices = [
+                (
+                    _text(adapter, "名称", f"网卡 {index}"),
+                    _join(
+                        _text(adapter, "类型"),
+                        _field(adapter, "速率_Gbps"),
+                        _text(adapter, "状态"),
+                    ),
+                    _status_kind(adapter.get("状态")),
+                )
+                for index, adapter in enumerate(adapters, start=1)
+            ]
+            return summary, devices
+
+        if category == "audio":
+            devices_data = values.items(record, "audio")
+            summary = _count(len(devices_data), "个设备")
+            devices = [
+                (
+                    _text(device, "名称", f"音频设备 {index}"),
+                    _join(_text(device, "位置"), _text(device, "状态")),
+                    _status_kind(device.get("状态")),
+                )
+                for index, device in enumerate(devices_data, start=1)
+            ]
+            return summary, devices
+
+        if category == "monitor":
+            monitors = values.items(record, "monitor")
+            active = sum(
+                1 for monitor in monitors
+                if _status_kind(monitor.get("状态")) == "ok"
+            )
+            summary = f"{active} / {len(monitors)} 活动"
+            devices = [
+                (
+                    _text(monitor, "型号", f"显示器 {index}"),
+                    _join(
+                        _text(monitor, "分辨率"),
+                        _field(monitor, "刷新率_Hz"),
+                        _text(monitor, "状态"),
+                    ),
+                    _status_kind(monitor.get("状态")),
+                )
+                for index, monitor in enumerate(monitors, start=1)
+            ]
+            return summary, devices
+
+        return category, []

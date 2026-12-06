@@ -18,10 +18,12 @@ logger = get_logger(__name__)
 
 # gui 段默认值
 GUI_DEFAULTS = {
-    "theme": "light",
-    "density": "comfortable",
+    "theme": "system",
+    "density": "standard",
     "on_top": False,
     "zoom": 1.0,
+    "show_labels": True,
+    "show_empty": False,
 }
 
 
@@ -58,6 +60,18 @@ def gui_prefs() -> dict:
     return prefs
 
 
+def get_gui_prefs() -> dict:
+    return gui_prefs()
+
+
+def set_gui_prefs(values: dict) -> bool:
+    """批量写入 gui 段，保留其它顶层配置。"""
+    data = _load_yaml()
+    section = data.setdefault("gui", {})
+    section.update(values or {})
+    return _save_yaml(data)
+
+
 def set_gui_pref(key: str, value) -> bool:
     """写入单个界面偏好"""
     data = _load_yaml()
@@ -92,6 +106,19 @@ def get_timeout() -> int:
 def set_timeout(seconds: int) -> bool:
     data = _load_yaml()
     data.setdefault("collect", {})["timeout"] = int(seconds)
+    return _save_yaml(data)
+
+
+def get_parallel() -> bool:
+    try:
+        return bool((_load_yaml().get("collect") or {}).get("parallel", True))
+    except Exception:
+        return True
+
+
+def set_parallel(enabled: bool) -> bool:
+    data = _load_yaml()
+    data.setdefault("collect", {})["parallel"] = bool(enabled)
     return _save_yaml(data)
 
 

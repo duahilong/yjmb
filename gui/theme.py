@@ -1,57 +1,81 @@
-"""
-gui/theme.py - 设计 tokens 与全局 QSS
+"""Windows 11 / Fluent 2 inspired theme tokens and QSS for HWInfo."""
+from __future__ import annotations
 
-手写风单页版式（纯白底、蓝色分类名、无卡片无圆角）：
-
-    顶栏：品牌 · 主机 / 系统 · 采集状态 · 全部|精简 · 标签 · 搜索 · 计数
-    画板：9 个类别，一行一个字段，按窗口宽度分栏，字号自适应到一屏放下
-
-界面只有浅色一种主题。这里集中定义颜色、间距与 QSS，页面只从这里取值。
-画板本身的字号由 gui.board 按窗口尺寸实时计算，不跟这里的缩放系数走。
-"""
 from gui.zoom import get_zoom
 
-# ============================================================
-# 调色板（浅色单主题）
-# ============================================================
-
-P = {
-    "bg": "#FFFFFF",
+LIGHT = {
+    "bg": "#F3F3F3",
+    "layer": "#FFFFFF",
     "card": "#FFFFFF",
-    "ink": "#1D1D1F",
-    "text2": "#333336",
-    "muted": "#6F7075",
-    "faint": "#9A9AA0",
-    "tertiary": "#9A9AA0",
-    "line": "#E6E6E9",
-    "line_soft": "#F1F1F4",
-    "accent": "#1668DC",
-    "accent_soft": "rgba(22, 104, 220, 0.10)",
-    "ok": "#1D8A3C",
-    "warn": "#B26A00",
-    "err": "#C62828",
-    "off": "#8E8E93",
-    "field": "#F2F2F5",
-    "hover": "#F5F5F7",
+    "card_alt": "#FAFAFA",
+    "ink": "#1B1B1B",
+    "text": "#1B1B1B",
+    "text2": "#5D5D5D",
+    "muted": "#5D5D5D",
+    "faint": "#7A7A7A",
+    "tertiary": "#7A7A7A",
+    "line": "#E1E1E1",
+    "line_soft": "#EFEFEF",
+    "field": "#F5F5F5",
+    "hover": "#EAEAEA",
+    "accent": "#0067C0",
+    "accent_soft": "#EAF3FC",
+    "ok": "#0F7B0F",
+    "ok_bg": "#E8F5E9",
+    "warn": "#9D5D00",
+    "warn_bg": "#FFF4CE",
+    "err": "#C42B1C",
+    "err_bg": "#FDE7E9",
+    "off": "#7A7A7A",
     "on_accent": "#FFFFFF",
     "shadow": "#000000",
+    "nav_bg": "#F3F3F3",
+    "titlebar": "#F3F3F3",
 }
 
-# 密度：名称 → 间距比例（紧凑 / 舒适 / 大）
-DENSITY = {"compact": 0.86, "comfortable": 1.0, "large": 1.16}
-DENSITY_LABELS = {"compact": "紧凑", "comfortable": "舒适", "large": "大"}
-THEME_LABELS = {"light": "浅色"}
+DARK = {
+    "bg": "#202020",
+    "layer": "#2B2B2B",
+    "card": "#2D2D2D",
+    "card_alt": "#323232",
+    "ink": "#FFFFFF",
+    "text": "#FFFFFF",
+    "text2": "#C5C5C5",
+    "muted": "#C5C5C5",
+    "faint": "#9A9A9A",
+    "tertiary": "#9A9A9A",
+    "line": "#454545",
+    "line_soft": "#3A3A3A",
+    "field": "#333333",
+    "hover": "#383838",
+    "accent": "#60CDFF",
+    "accent_soft": "#243B4A",
+    "ok": "#6CCB5F",
+    "ok_bg": "#233526",
+    "warn": "#FCE100",
+    "warn_bg": "#3D3820",
+    "err": "#FF99A4",
+    "err_bg": "#472A31",
+    "off": "#9A9A9A",
+    "on_accent": "#003B5C",
+    "shadow": "#000000",
+    "nav_bg": "#202020",
+    "titlebar": "#202020",
+}
 
-_state = {"theme": "light", "density": "comfortable"}
+# Active palette. Mutated in place so existing ``from gui.theme import P`` imports stay live.
+P = dict(LIGHT)
+DENSITY = {"compact": 0.92, "standard": 1.0, "large": 1.10}
+DENSITY_LABELS = {"compact": "紧凑", "standard": "标准", "large": "大字"}
+THEME_LABELS = {"light": "浅色", "dark": "深色", "system": "跟随系统"}
+_state = {"theme": "light", "density": "standard"}
 
-
-# ============================================================
-# 状态读写
-# ============================================================
 
 def set_theme(name: str) -> None:
-    """只保留浅色主题；传入其它值也保持浅色。"""
-    _state["theme"] = "light"
+    name = name if name in ("light", "dark") else "light"
+    _state["theme"] = name
+    P.clear()
+    P.update(DARK if name == "dark" else LIGHT)
 
 
 def get_theme() -> str:
@@ -59,7 +83,6 @@ def get_theme() -> str:
 
 
 def set_density(name: str) -> None:
-    """切换密度：compact / comfortable / large"""
     if name in DENSITY:
         _state["density"] = name
 
@@ -69,205 +92,117 @@ def get_density() -> str:
 
 
 def accent(key: str = "") -> str:
-    """强调色（画板分类名统一用同一个蓝）"""
     return P["accent"]
 
 
 def sp(value: float) -> int:
-    """间距/尺寸换算：密度 × 缩放，最小 1 像素"""
+    """Spacing/size scale: density × user zoom, minimum 1px."""
     return max(1, round(value * DENSITY[_state["density"]] * get_zoom()))
 
 
 def shadow_params() -> tuple[str, int, int]:
-    """保留给旧调用：卡片阴影（新版式不再使用）"""
     return P["shadow"], sp(26), sp(8)
 
 
-# ============================================================
-# 全局 QSS
-# ============================================================
-
 def build_qss() -> str:
-    """生成当前密度 / 缩放下的全局 QSS"""
+    """Global Fluent-inspired QSS. Pages should prefer object names over inline styles."""
     return f"""
-* {{
-    font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
-    font-size: {sp(12)}px;
-}}
+    * {{
+        font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+        font-size: {sp(15)}px;
+    }}
+    QWidget {{ color: {P['text']}; }}
+    #root, #contentLayer {{ background-color: {P['layer']}; }}
+    QFrame#card {{
+        background-color: {P['card']}; border: 1px solid {P['line']};
+        border-radius: {sp(8)}px;
+    }}
+    QProgressBar {{
+        background: {P['line']}; border: none; border-radius: {sp(2)}px;
+    }}
+    QProgressBar::chunk {{ background: {P['accent']}; border-radius: {sp(2)}px; }}
+    #navPane {{ background-color: {P['nav_bg']}; border-right: 1px solid {P['line']}; }}
+    #commandBar {{ background-color: {P['layer']}; border-bottom: 1px solid {P['line']}; }}
+    #pageTitle {{ font-size: {sp(30)}px; font-weight: 600; color: {P['text']}; }}
+    #pageSubtitle {{ font-size: {sp(15)}px; color: {P['text2']}; }}
+    #eyebrow {{ font-size: {sp(13)}px; color: {P['text2']}; }}
+    #sectionTitle {{ font-size: {sp(18)}px; font-weight: 600; color: {P['text']}; }}
+    #cardTitle {{ font-size: {sp(16)}px; font-weight: 600; color: {P['text']}; }}
+    #metricLabel {{ font-size: {sp(13)}px; color: {P['text2']}; }}
+    #metricValue {{ font-size: {sp(30)}px; font-weight: 600; color: {P['text']}; }}
+    #metricSubtitle {{ font-size: {sp(13)}px; color: {P['text2']}; }}
+    #deviceName {{ font-size: {sp(14)}px; color: {P['text']}; }}
+    #deviceSpec {{ font-size: {sp(13)}px; color: {P['text2']}; }}
+    #propertyLabel {{ font-size: {sp(14)}px; color: {P['text2']}; }}
+    #propertyValue {{ font-size: {sp(14)}px; color: {P['text']}; }}
+    #statusPill {{ font-size: {sp(12)}px; font-weight: 600; }}
+    #muted {{ color: {P['text2']}; font-size: {sp(13)}px; }}
+    #link {{ color: {P['accent']}; font-size: {sp(13)}px; }}
 
-QWidget {{
-    color: {P['ink']};
-}}
+    QListWidget#navList {{
+        background: transparent; border: none; outline: 0; padding: {sp(6)}px;
+    }}
+    QListWidget#navList::item {{
+        padding: {sp(9)}px {sp(12)}px; margin: {sp(2)}px 0;
+        border-radius: {sp(4)}px; color: {P['text2']};
+    }}
+    QListWidget#navList::item:hover {{ background: {P['hover']}; color: {P['text']}; }}
+    QListWidget#navList::item:selected {{
+        background: {P['accent_soft']}; color: {P['accent']}; font-weight: 600;
+    }}
 
-#root {{
-    background-color: {P['bg']};
-}}
+    QLineEdit#searchBox {{
+        background: {P['card_alt']}; border: 1px solid {P['line']};
+        border-radius: {sp(4)}px; padding: 0 {sp(10)}px;
+        min-height: {sp(30)}px; color: {P['text']}; font-size: {sp(14)}px;
+        selection-background-color: {P['accent_soft']};
+    }}
+    QLineEdit#searchBox:focus {{ border: 1px solid {P['accent']}; }}
+    QLineEdit#searchBox::placeholder {{ color: {P['faint']}; }}
 
-/* ---------- 顶栏 ---------- */
-#topbar {{
-    background-color: {P['card']};
-    border-bottom: 1px solid {P['line']};
-}}
-#brand {{
-    color: {P['ink']};
-    font-size: {sp(13)}px;
-    font-weight: 600;
-}}
-#brandSub {{
-    color: {P['faint']};
-    font-size: {sp(11)}px;
-}}
-#hostText {{
-    color: {P['muted']};
-    font-size: {sp(11)}px;
-}}
-#statusText {{
-    color: {P['muted']};
-    font-size: {sp(11)}px;
-}}
-#metaText {{
-    color: {P['faint']};
-    font-size: {sp(10)}px;
-}}
-#countText {{
-    color: {P['faint']};
-    font-size: {sp(11)}px;
-}}
+    QToolButton#commandButton {{
+        background: transparent; border: none; border-radius: {sp(4)}px;
+        padding: {sp(6)}px {sp(8)}px; color: {P['text']}; font-size: {sp(13)}px;
+    }}
+    QToolButton#commandButton:hover {{ background: {P['hover']}; }}
+    QToolButton#commandButton:pressed {{ background: {P['line']}; }}
 
-/* ---------- 顶栏分段开关 ---------- */
-QPushButton#segItem {{
-    background-color: transparent;
-    border: none;
-    border-radius: {sp(4)}px;
-    padding: 0 {sp(8)}px;
-    min-height: {sp(22)}px;
-    max-height: {sp(22)}px;
-    color: {P['muted']};
-    font-size: {sp(11)}px;
-}}
-QPushButton#segItem:hover {{
-    background-color: {P['field']};
-    color: {P['ink']};
-}}
-QPushButton#segItem:checked {{
-    background-color: {P['accent_soft']};
-    color: {P['accent']};
-    font-weight: 600;
-}}
+    QPushButton#primaryButton {{
+        background: {P['accent']}; color: {P['on_accent']}; border: none;
+        border-radius: {sp(4)}px; padding: {sp(7)}px {sp(16)}px;
+        font-size: {sp(14)}px; font-weight: 600;
+    }}
+    QPushButton#primaryButton:hover {{ background: {P['accent']}; }}
+    QPushButton#secondaryButton {{
+        background: {P['card']}; color: {P['text']}; border: 1px solid {P['line']};
+        border-radius: {sp(4)}px; padding: {sp(6)}px {sp(14)}px;
+        font-size: {sp(14)}px;
+    }}
+    QPushButton#secondaryButton:hover {{ background: {P['hover']}; }}
 
-/* ---------- 顶栏图标按钮 ---------- */
-QToolButton#toolIcon {{
-    background-color: transparent;
-    border: none;
-    border-radius: {sp(4)}px;
-    padding: {sp(3)}px;
-}}
-QToolButton#toolIcon:hover {{
-    background-color: {P['field']};
-}}
+    QCheckBox {{ spacing: {sp(8)}px; font-size: {sp(14)}px; }}
+    QCheckBox::indicator {{ width: {sp(18)}px; height: {sp(18)}px; }}
+    QComboBox, QSpinBox {{
+        background: {P['card']}; border: 1px solid {P['line']};
+        border-radius: {sp(4)}px; padding: {sp(4)}px {sp(8)}px;
+        min-height: {sp(24)}px; color: {P['text']};
+    }}
 
-/* ---------- 搜索框 ---------- */
-QLineEdit#searchBox {{
-    background-color: {P['card']};
-    border: 1px solid {P['line']};
-    border-radius: {sp(5)}px;
-    padding: 0 {sp(8)}px;
-    min-height: {sp(24)}px;
-    max-height: {sp(24)}px;
-    color: {P['ink']};
-    font-size: {sp(11)}px;
-    selection-background-color: {P['accent_soft']};
-    selection-color: {P['ink']};
-}}
-QLineEdit#searchBox:focus {{
-    border: 1px solid {P['accent']};
-}}
-QLineEdit#searchBox::placeholder {{
-    color: {P['faint']};
-}}
+    QScrollArea {{ background: transparent; border: none; }}
+    QScrollBar:vertical {{
+        background: transparent; width: {sp(10)}px; margin: 0;
+    }}
+    QScrollBar::handle:vertical {{
+        background: {P['line_strong'] if 'line_strong' in P else P['faint']};
+        border: 3px solid transparent; background-clip: content-box;
+        border-radius: {sp(5)}px; min-height: {sp(28)}px;
+    }}
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+    QScrollBar:horizontal {{ height: 0; }}
 
-/* ---------- 画板 ---------- */
-QScrollArea#boardScroll {{
-    background-color: {P['bg']};
-    border: none;
-}}
-QScrollArea#boardScroll > QWidget > QWidget {{
-    background-color: {P['bg']};
-}}
-QScrollBar:vertical {{
-    background: transparent;
-    width: {sp(10)}px;
-    margin: 0;
-}}
-QScrollBar::handle:vertical {{
-    background: rgba(0, 0, 0, 0.22);
-    border: 3px solid transparent;
-    background-clip: content-box;
-    border-radius: {sp(5)}px;
-    min-height: {sp(30)}px;
-}}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    height: 0;
-}}
-QScrollBar:horizontal {{ height: 0; }}
-
-/* ---------- 设置对话框 ---------- */
-QDialog#settingsDialog {{
-    background-color: {P['bg']};
-}}
-QLabel#dialogTitle {{
-    color: {P['ink']};
-    font-size: {sp(15)}px;
-    font-weight: 600;
-}}
-QLabel#groupTitle {{
-    color: {P['muted']};
-    font-size: {sp(11)}px;
-}}
-QCheckBox {{
-    color: {P['ink']};
-    font-size: {sp(12)}px;
-    spacing: {sp(8)}px;
-}}
-QSpinBox {{
-    background-color: {P['card']};
-    border: 1px solid {P['line']};
-    border-radius: {sp(4)}px;
-    padding: {sp(3)}px {sp(6)}px;
-    min-height: {sp(20)}px;
-    color: {P['ink']};
-}}
-QPushButton#dialogCancel {{
-    background-color: transparent;
-    border: 1px solid {P['line']};
-    border-radius: {sp(5)}px;
-    padding: {sp(5)}px {sp(16)}px;
-    color: {P['ink']};
-    font-size: {sp(12)}px;
-}}
-QPushButton#dialogCancel:hover {{
-    background-color: {P['field']};
-}}
-QPushButton#dialogSave {{
-    background-color: {P['accent']};
-    border: none;
-    border-radius: {sp(5)}px;
-    padding: {sp(6)}px {sp(18)}px;
-    color: {P['on_accent']};
-    font-size: {sp(12)}px;
-    font-weight: 600;
-}}
-QPushButton#dialogSave:hover {{
-    background-color: #0F5AC0;
-}}
-
-/* ---------- 提示 ---------- */
-QToolTip {{
-    background-color: {P['ink']};
-    color: {P['bg']};
-    border: none;
-    padding: {sp(5)}px {sp(8)}px;
-    border-radius: {sp(4)}px;
-    font-size: {sp(10)}px;
-}}
-"""
+    QToolTip {{
+        background: {P['text']}; color: {P['layer']}; border: none;
+        padding: {sp(5)}px {sp(8)}px; border-radius: {sp(4)}px;
+        font-size: {sp(12)}px;
+    }}
+    """
