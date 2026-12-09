@@ -89,6 +89,7 @@ def test_main_window_backend_integration(
         assert window.stack.currentWidget() is window.overview
 
         texts = _label_texts(window.overview)
+        assert not any(label.startswith("本机 ·") for label in texts)
 
         assert "NVIDIA GeForce RTX 2080 Ti" in texts
         assert "Intel UHD Graphics" in texts
@@ -108,6 +109,7 @@ def test_main_window_backend_integration(
         )
         window.show()
         qapp.processEvents()
+        assert window.navigation.width() <= 200
         for card in window.overview._metric_cards.values():
             assert card.value_label.height() >= card.value_label.sizeHint().height()
 

@@ -36,6 +36,8 @@
 - 修复内存/存储指标卡文字被固定高度压缩：MetricCard 高度统一为 152px，并压缩内部间距。
 - 主板芯片组改为优先使用 pci.ids 设备名 + 主板型号推断，真实采集结果从 LPC/eSPI 控制器名称修正为 Intel Z790；总览不再重复显示芯片组。
 - 内存设备名称格式化为“通道 A / 通道 B + 厂商 + 型号”，详情页同步使用通道名称。
+- 总览页移除“本机 · 主机名”标题，保留主板/系统摘要与采集状态。
+- 左侧导航栏宽度由约 240px 缩小到 184px，扩大硬件信息展示区域。
 
 ### Verification
 
@@ -43,5 +45,5 @@
 - `python -m compileall -q gui config core collectors formatters cli utils main.py`：通过。
 - PyInstaller 6.12.0 单文件构建成功：`dist/HWInfo.exe`。
 - EXE 启动冒烟：主窗口标题 `HWInfo - Windows 硬件检测工具`，进程响应正常，可正常关闭。
-- 最终 EXE：50,541,813 字节，SHA256 `0BDAE0FA3267F3C8BBA33EC4A727B937A5334ACD3D99B5554BDEF5966149546E`。
+- 最终 EXE：50,540,933 字节，SHA256 `705AA145A844F1C1C826889998EDC8D8F1991A9F401F62A8B2148F8B940B752C`。
 - 弹窗回归：EXE 刷新前后可见顶层窗口数量始终为 1。

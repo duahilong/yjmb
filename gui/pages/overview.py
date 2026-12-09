@@ -6,7 +6,6 @@ shell can navigate to the matching detail page.
 """
 from __future__ import annotations
 
-import socket
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
@@ -139,13 +138,6 @@ def _matches(query: str, text: str) -> bool:
         return True
     compact_query = "".join(query.split())
     return bool(compact_query) and compact_query in "".join(lowered.split())
-
-
-def _host_name() -> str:
-    try:
-        return socket.gethostname() or "本机"
-    except OSError:
-        return "本机"
 
 
 def _error_lines(errors) -> list[str]:
@@ -328,7 +320,6 @@ class OverviewPage(QWidget):
         self._pending: list[str] = []
         self._query = ""
         self._closed = False
-        self._hostname = _host_name()
 
         self._build_ui()
         self._apply_local_style()
@@ -444,23 +435,20 @@ class OverviewPage(QWidget):
 
         header = QVBoxLayout()
         header.setSpacing(theme.sp(5))
-        title_row = QHBoxLayout()
-        title_row.setSpacing(theme.sp(12))
-        self._title_label = QLabel(f"本机 · {self._hostname}")
-        self._title_label.setObjectName("pageTitle")
-        self._title_label.setWordWrap(True)
-        title_row.addWidget(self._title_label, 1)
-        self._status_pill = StatusPill("暂无数据", "off")
-        self._status_pill.setAlignment(
-            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
-        )
-        title_row.addWidget(self._status_pill, 0, Qt.AlignmentFlag.AlignTop)
-        header.addLayout(title_row)
+        summary_row = QHBoxLayout()
+        summary_row.setSpacing(theme.sp(12))
 
         self._host_summary = QLabel()
         self._host_summary.setObjectName("pageSubtitle")
         self._host_summary.setWordWrap(True)
-        header.addWidget(self._host_summary)
+        summary_row.addWidget(self._host_summary, 1)
+
+        self._status_pill = StatusPill("暂无数据", "off")
+        self._status_pill.setAlignment(
+            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+        summary_row.addWidget(self._status_pill, 0, Qt.AlignmentFlag.AlignTop)
+        header.addLayout(summary_row)
 
         self._meta_label = QLabel()
         self._meta_label.setObjectName("overviewMeta")
