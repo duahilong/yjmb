@@ -22,6 +22,19 @@ collect:
   timeout: 10        # 单模块超时（秒）
   parallel: true     # 是否并行采集
 
+# LibreHardwareMonitorLib 接入设置
+lhm:
+  enabled: true      # false 时完全走原有 WMI 路径
+  fallback_to_wmi: true   # LHM 不可用时是否回退 WMI
+  # 开启的硬件组（越少初始化越快；storage/network 需要管理员权限才完整）
+  groups:
+    - cpu
+    - motherboard
+    - memory
+    - gpu
+    - storage
+  open_timeout: 15   # 首次打开 Computer 的软超时提示阈值（秒）
+
 # GUI 设置
 gui:
   theme: system      # light / dark / system

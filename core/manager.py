@@ -10,6 +10,32 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+
+def _lhm_batch(categories: list[str] | None):
+    """按配置开启 LHM 共享会话批次。
+
+    LHM 的 ``Open()`` 很贵（本机管理员模式约 4 秒），必须整批复用一个会话，
+    不能由各 collector 各自打开。配置关闭或加载失败时退化为空操作，
+    各 collector 自行回退 WMI。
+    """
+    try:
+        from config.settings import Settings
+        from utils.lhm import provider
+
+        settings = Settings()
+        if not settings.is_lhm_enabled():
+            return provider.LhmBatch(False)
+        groups = categories or settings.lhm_groups()
+        batch = provider.open_batch(groups)
+        if not provider.is_active():
+            logger.debug("LHM 会话不可用: %s", provider.error() or "未开启")
+        return batch
+    except Exception:
+        logger.exception("初始化 LHM 会话失败，回退 WMI")
+        from utils.lhm import provider
+
+        return provider.LhmBatch(False)
+
 # 模块级共享线程池（进程内复用，避免每次采集新建线程）。
 # 注意：Python 3.9+ 的 ThreadPoolExecutor 工作线程是非 daemon 的，
 # 解释器正常退出时会 join 全部线程。极端情况下若某个 WMI COM 调用
@@ -36,6 +62,7 @@ class CollectResult:
     warnings: list[str] = field(default_factory=list)  # ["磁盘SMART需管理员权限"]
     elapsed_seconds: float = 0.0                      # 总耗时
     timings: dict = field(default_factory=dict)       # {"cpu": 0.35, "gpu": 1.2} 每模块耗时
+    lhm: dict = field(default_factory=dict)           # LHM 批次诊断（来源/权限/耗时）
 
 
 class CollectorManager:
@@ -83,10 +110,19 @@ class CollectorManager:
             result.elapsed_seconds = round(time.perf_counter() - start, 2)
             return result
 
-        if parallel and len(targets) > 1:
-            self._collect_parallel(targets, result, on_category)
-        else:
-            self._collect_sequential(targets, result, on_category)
+        # 整批采集共用一个 LHM 会话：Open 昂贵，且 Computer 不支持并发。
+        with _lhm_batch(categories):
+            if parallel and len(targets) > 1:
+                self._collect_parallel(targets, result, on_category)
+            else:
+                self._collect_sequential(targets, result, on_category)
+            # 在批次内取诊断：关闭后会话状态会被清空
+            try:
+                from utils.lhm import provider
+
+                result.lhm = provider.diagnostics()
+            except Exception:
+                logger.debug("读取 LHM 诊断失败", exc_info=True)
 
         # 从各模块数据中提取 _警告
         for name, data in result.data.items():
@@ -121,7 +157,14 @@ class CollectorManager:
             """
             t0 = time.perf_counter()
             try:
+                from utils import startup_trace
+
+                startup_trace.mark("COLLECTOR", f"{collector.name} 开始（并行）")
                 data = collector.collect()
+                startup_trace.mark(
+                    "COLLECTOR",
+                    f"{collector.name} 完成 {round(time.perf_counter() - t0, 3)}s",
+                )
                 return data, round(time.perf_counter() - t0, 3), None
             except Exception as e:  # noqa: BLE001 - 交给调度层分类处理
                 return None, round(time.perf_counter() - t0, 3), e
@@ -211,10 +254,17 @@ class CollectorManager:
     def _collect_sequential(self, targets: list[BaseCollector], result: CollectResult,
                             on_category: callable = None) -> None:
         """顺序采集（GUI 使用：逐类读取、完成一类即回调）"""
+        from utils import startup_trace
+
         for collector in targets:
             t0 = time.perf_counter()
+            startup_trace.mark("COLLECTOR", f"{collector.name} 开始（顺序）")
             try:
                 data = collector.collect()
+                startup_trace.mark(
+                    "COLLECTOR",
+                    f"{collector.name} 完成 {round(time.perf_counter() - t0, 3)}s",
+                )
                 elapsed = round(time.perf_counter() - t0, 3)
                 result.data[collector.name] = data
                 result.timings[collector.name] = elapsed

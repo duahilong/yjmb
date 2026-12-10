@@ -1,5 +1,11 @@
 """
 collectors/cpu.py - 处理器信息采集
+
+采集策略：**先 LHM，后 WMI**。
+
+只有「语义等价、且本机实测值一致」的字段才由 LHM 提供：
+名称、插槽、核心数、线程数。其余字段 LHM 没有等价数据或有歧义，
+继续走 WMI / 注册表，见 docs/lhm-integration.md 的字段判定表。
 """
 import winreg
 
@@ -32,6 +38,43 @@ _CPU_QUERY = (
 # psutil.cpu_percent 首次调用只能得到基线；后续 interval=None 可直接复用上次采样点。
 _CPU_LOAD_PRIMED = False
 
+# 由 LHM SMBIOS 提供的字段白名单。
+# 只放「语义等价且已比对一致」的字段；频率、缓存、架构、指令集、虚拟化
+# 都不在列，原因见 docs/lhm-integration.md。
+_LHM_FIELDS = ("名称", "插槽", "核心数", "线程数")
+
+
+def _read_from_lhm() -> dict:
+    """从当前采集批次的 LHM 会话读 CPU 静态字段。
+
+    读取失败、LHM 未启用或当前不是 LHM 批次时返回空字典，
+    调用方按 ``字段 or WMI 值`` 回退，行为与纯 WMI 路径一致。
+    """
+    try:
+        from utils.lhm import provider
+
+        if not provider.is_active():
+            return {}
+
+        processor = provider.first_processor()
+        if not processor:
+            return {}
+
+        values = {
+            "名称": processor.get("version"),
+            "插槽": processor.get("socket"),
+            "核心数": processor.get("core_count"),
+            "线程数": processor.get("thread_count"),
+        }
+        # 过滤空值与 0：SMBIOS 里 0 表示「未提供」，不能当成真实核心数
+        return {
+            key: value
+            for key, value in values.items()
+            if key in _LHM_FIELDS and value not in (None, "", 0)
+        }
+    except Exception:
+        return {}
+
 
 @register_collector
 class CPUCollector(BaseCollector):
@@ -52,13 +95,16 @@ class CPUCollector(BaseCollector):
 
         cpu = processors[0]
 
+        # LHM 提供的四个等价字段（SMBIOS ProcessorInformation）
+        lhm = _read_from_lhm()
+
         result = {
-            "名称": (cpu.Name or "").strip(),
+            "名称": lhm.get("名称") or (cpu.Name or "").strip(),
             "厂商": cpu.Manufacturer or None,
             "架构": _ARCH_MAP.get(cpu.Architecture, f"未知({cpu.Architecture})"),
-            "插槽": cpu.SocketDesignation or None,
-            "核心数": cpu.NumberOfCores,
-            "线程数": cpu.NumberOfLogicalProcessors,
+            "插槽": lhm.get("插槽") or cpu.SocketDesignation or None,
+            "核心数": lhm.get("核心数") or cpu.NumberOfCores,
+            "线程数": lhm.get("线程数") or cpu.NumberOfLogicalProcessors,
             "基础频率_MHz": cpu.MaxClockSpeed or None,
             "L2缓存_MB": kb_to_mb(cpu.L2CacheSize) if cpu.L2CacheSize else None,
             "L3缓存_MB": kb_to_mb(cpu.L3CacheSize) if cpu.L3CacheSize else None,

@@ -9,7 +9,7 @@ try:
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hwinfo")
 except Exception:
-    VERSION = "0.2.0"
+    VERSION = "0.2.5"
 
 # 模块显示排序权重
 ORDER_MAP = {
@@ -62,3 +62,7 @@ ITEM_BRIEF_FIELDS_MAP = {
     "audio": ["名称", "驱动版本"],
     "monitor": ["型号", "分辨率", "刷新率_Hz"],
 }
+
+
+
+

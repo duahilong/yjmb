@@ -96,6 +96,34 @@ class Settings:
         """是否并行采集"""
         return self._config.get("collect", {}).get("parallel", True)
 
+    # ---------------------------------------------------------------- LHM
+
+    def _lhm(self) -> dict:
+        section = self._config.get("lhm")
+        return section if isinstance(section, dict) else {}
+
+    def is_lhm_enabled(self) -> bool:
+        """是否启用 LibreHardwareMonitorLib 数据源"""
+        return bool(self._lhm().get("enabled", True))
+
+    def is_lhm_fallback_enabled(self) -> bool:
+        """LHM 不可用时是否回退到 WMI"""
+        return bool(self._lhm().get("fallback_to_wmi", True))
+
+    def lhm_groups(self) -> list[str]:
+        """需要开启的 LHM 硬件组"""
+        groups = self._lhm().get("groups")
+        if not isinstance(groups, list) or not groups:
+            return ["cpu", "motherboard", "memory", "gpu", "storage"]
+        return [str(g) for g in groups]
+
+    def lhm_open_timeout(self) -> int:
+        """首次打开 Computer 的软超时提示阈值（秒）"""
+        try:
+            return int(self._lhm().get("open_timeout", 15))
+        except (TypeError, ValueError):
+            return 15
+
     def apply_cli_overrides(self, args) -> None:
         """将命令行参数覆盖到配置中"""
         if getattr(args, "no_color", False):
