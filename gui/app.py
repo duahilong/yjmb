@@ -83,11 +83,17 @@ def _preload_backend() -> None:
 
 def run_gui() -> None:
     """启动 GUI 应用"""
+    from utils import startup_trace
+
+    startup_trace.mark("GUI", "run_gui 进入")
+    startup_trace.mark("GUI", "开始导入 PySide6")
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import Qt
     from gui.icons import app_icon
 
+    startup_trace.mark("GUI", "预热采集依赖（pythoncom/wmi/pynvml/collectors）")
     _preload_backend()
+    startup_trace.mark("GUI", "依赖预热完成")
 
     # 高 DPI 支持
     QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -95,6 +101,7 @@ def run_gui() -> None:
     )
 
     app = QApplication(sys.argv)
+    startup_trace.mark("GUI", "QApplication 创建完成")
     install_system_fonts()
     app.setFont(application_font())
     app.setApplicationName("HWInfo")
@@ -108,6 +115,7 @@ def run_gui() -> None:
     from gui import prefs, theme
     from gui.zoom import ZOOM_MAX, ZOOM_MIN, set_zoom
 
+    startup_trace.mark("GUI", "加载主题与窗口偏好")
     saved = prefs.gui_prefs()
     theme.set_theme(saved.get("theme", "light"))
     theme.set_density(saved.get("density", "comfortable"))
@@ -119,8 +127,11 @@ def run_gui() -> None:
     app.setStyleSheet(theme.build_qss())
 
     from gui.main_window import MainWindow
+    startup_trace.mark("GUI", "开始构建主窗口")
     window = MainWindow()
+    startup_trace.mark("GUI", "主窗口构建完成，开始 show")
     window.show()
+    startup_trace.mark("GUI", "主窗口已显示，进入事件循环")
 
     exit_code = app.exec()
     # 事件循环退出后（而非 sys.exit 内部）执行清理，确保清理代码可达

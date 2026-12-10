@@ -233,6 +233,9 @@ class MainWindow(QMainWindow):
         if self._worker is not None and self._worker.isRunning():
             return
 
+        from utils import startup_trace
+
+        startup_trace.mark("COLLECT", "start_collect 进入")
         enabled = prefs.enabled_categories()
         self._enabled = enabled
         self.command_bar.set_busy(True)
@@ -250,10 +253,19 @@ class MainWindow(QMainWindow):
         self._worker.collect_finished.connect(self._on_collect_finished)
         self._worker.error.connect(self._on_collect_error)
         self._worker.finished.connect(self._on_worker_finished)
+        startup_trace.mark("COLLECT", f"启动采集线程，类别={enabled}")
         self._worker.start()
 
     def _on_collect_finished(self, result: CollectResult) -> None:
+        from utils import startup_trace
+
+        startup_trace.mark(
+            "COLLECT",
+            f"采集完成 耗时={result.elapsed_seconds}s 错误={len(result.errors)} "
+            f"耗时明细={dict(sorted(result.timings.items(), key=lambda x: -x[1])[:3])}",
+        )
         self._result = result
+
         self.overview.set_result(result)
         self.detail.set_result(result)
         self.command_bar.set_busy(False)

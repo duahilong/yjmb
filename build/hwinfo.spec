@@ -13,11 +13,21 @@ a = Analysis(
         (os.path.join(_ROOT, 'data', 'pci.ids'), 'data'),
         (os.path.join(_ROOT, 'assets', 'hwinfo.ico'), 'assets'),
         (os.path.join(_ROOT, 'config', 'default.yaml'), 'config'),
+        # LHM 托管 DLL：必须整体平铺到 utils/lhm/runtimes，缺一个都会加载失败
+        (os.path.join(_ROOT, 'utils', 'lhm', 'runtimes'), 'utils/lhm/runtimes'),
     ],
     hiddenimports=[
         'wmi',
         'pythoncom',
         'pynvml',
+        'clr',
+        'utils.lhm.loader',
+        'utils.lhm.session',
+        'utils.lhm.units',
+        'utils.lhm.sensor_types',
+        'utils.lhm.provider',
+        'utils.verify_lhm',
+        'utils.subprocess_safe',
         'collectors.os_info',
         'collectors.motherboard',
         'collectors.cpu',
@@ -55,3 +65,5 @@ exe = EXE(
     disable_windowed_traceback=False,
     icon=os.path.join(_ROOT, 'assets', 'hwinfo.ico'),
 )
+
+

@@ -144,6 +144,23 @@ def run_cli(argv: list[str]) -> None:
             print(f"[DEBUG] 各模块耗时:", file=sys.stderr)
             for name, elapsed in sorted(result.timings.items(), key=lambda x: -x[1]):
                 print(f"[DEBUG]   {name}: {elapsed:.3f}s", file=sys.stderr)
+    if args.debug:
+        lhm = getattr(result, "lhm", None) or {}
+        if not lhm:
+            print("[DEBUG] LHM: 未采集（配置关闭或未初始化）", file=sys.stderr)
+        elif not lhm.get("runtime_available"):
+            print(f"[DEBUG] LHM: 运行时不可用 - {lhm.get('runtime_error')}", file=sys.stderr)
+            print(f"[DEBUG] LHM DLL 目录: {lhm.get('dll_dir')}", file=sys.stderr)
+        elif not lhm.get("session_open"):
+            print(f"[DEBUG] LHM: 会话未开启 - {lhm.get('session_error')}", file=sys.stderr)
+        else:
+            print(
+                f"[DEBUG] LHM: 可用 admin={lhm.get('is_admin')} "
+                f"open={lhm.get('open_ms')}ms update={lhm.get('update_ms')}ms "
+                f"传感器采集={lhm.get('sensors_enabled')} "
+                f"节点={lhm.get('nodes')} 传感器={lhm.get('sensors')}",
+                file=sys.stderr,
+            )
         if result.errors:
             print(f"[DEBUG] 错误: {result.errors}", file=sys.stderr)
         if result.warnings:

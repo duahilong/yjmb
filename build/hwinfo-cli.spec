@@ -1,0 +1,67 @@
+# -*- mode: python ; coding: utf-8 -*-
+# PyInstaller 打包配置：HWInfo CLI 验证版（带控制台，用于打包后自检）
+# 构建命令: pyinstaller --clean build/hwinfo-cli.spec
+#
+# 用途：单文件 GUI 版 console=False，看不到 --debug 的 LHM 诊断输出。
+# 这个变体专门用来验证「打包后的 EXE 里 pythonnet + coreclr 能否加载 LHM」。
+import os
+
+_ROOT = os.path.normpath(os.path.join(SPECPATH, ".."))
+
+a = Analysis(
+    [os.path.join(_ROOT, 'main.py')],
+    pathex=[_ROOT],
+    binaries=[],
+    datas=[
+        (os.path.join(_ROOT, 'data', 'pci.ids'), 'data'),
+        (os.path.join(_ROOT, 'config', 'default.yaml'), 'config'),
+        (os.path.join(_ROOT, 'utils', 'lhm', 'runtimes'), 'utils/lhm/runtimes'),
+    ],
+    hiddenimports=[
+        'wmi',
+        'pythoncom',
+        'pynvml',
+        'clr',
+        'utils.lhm.loader',
+        'utils.lhm.session',
+        'utils.lhm.provider',
+        'utils.lhm.units',
+        'utils.lhm.sensor_types',
+        'utils.subprocess_safe',
+        'utils.verify_lhm',
+        'collectors.os_info',
+        'collectors.motherboard',
+        'collectors.cpu',
+        'collectors.memory',
+        'collectors.gpu',
+        'collectors.storage',
+        'collectors.network',
+        'collectors.audio',
+        'collectors.monitor',
+    ],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=['tkinter'],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name='HWInfoCLI',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
+    console=True,
+    disable_windowed_traceback=False,
+)
+
