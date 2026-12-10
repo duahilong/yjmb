@@ -50,7 +50,51 @@ CPU 的 4 个字段改由 LHM 提供，其余仍走 WMI。
 切换后 `python main.py --json` 输出与 WMI 版逐字段一致；全量采集耗时
 1.19~1.20s（改动前 1.1~1.2s），顺序采集 2.08s，错误 0。
 
+## GPU 字段判定结果（2026-12-10 实测）
+
+LHM 的 GPU 节点与 WMI `Win32_VideoController` 是两套独立枚举，只能靠名称/PCI 配对
+（按列表下标必串号，多卡机器上尤其危险）。配对逻辑在
+[utils/lhm/gpu_info.py](<D:/Code-Project/jkmb/utils/lhm/gpu_info.py>)：
+
+1. 归一化名称完全相同（`NVIDIA GeForce RTX 2080 Ti` → `nvidiageforcertx2080ti`）
+2. LHM 标识里的 `VEN_xxxx&DEV_xxxx` 与 WMI `PNPDeviceID` 相同
+3. 同厂商类别下只有唯一候选 —— 多个候选一律放弃，宁缺勿错
+
+| 字段 | 来源 | 说明 |
+|---|---|---|
+| 负载_百分比 | LHM `Load` / `GPU Core` | 已切。NVIDIA 实测与 pynvml 数值一致（17.0%） |
+| 显存使用_MB | LHM `SmallData` / `GPU Memory Used` | 已切。LHM 给 MB 数值 |
+| 显存_MB | LHM `SmallData` / `GPU Memory Total` | 仅在原值为空或非正时补齐 |
+| 名称/厂商/驱动/分辨率/刷新率/状态 | WMI | 保持原实现，LHM 无等价字段 |
+
+**Intel 核显的已知限制**：LHM 的 `GpuIntel` 节点**没有** `GPU Core` 负载传感器，
+只有 `D3D 3D` 等引擎计数器。`D3D 3D` 是单个引擎的占用，与 NVIDIA 的
+`GPU Core`（整体利用率）语义不同，**因此不做冒充**，核显的负载/显存使用保持 `null`。
+核显的 `D3D Shared Memory` 是共享内存，也不是独立显存。
+
+> 上一轮我判断"LHM 能补上核显数据"，这条实测后被推翻：**核显拿不到负载与独立显存**。
+
+### pynvml 仍保留
+
+LHM 已经能独立提供 NVIDIA 的负载与显存，但 pynvml 暂不删除，作为兜底：
+只有在 LHM 未启用、不可用或某项传感器缺失时才去填 `None` 字段，不覆盖
+LHM 的值。等 LHM 在多台机器上稳定后再考虑移除。
+
+### 传感器模式的开销
+
+GPU 指标需要 LHM 传感器，因此 `core/manager.py` 在采集类别包含 `gpu`（或
+`sensors`，或全量采集）时以 `enable_sensors=True` 打开会话：
+
+| 模式 | open | refresh |
+|---|---|---|
+| 只读 SMBIOS | 209 ms | 0 |
+| 全部组 + 传感器 | 254 ms | 83 ms |
+
+本机全量采集 A/B（LHM 开 vs 关）：1.57s vs 1.58s，**无可测差异**——CLI 并行采集
+中这段开销被 WMI 采集掩盖。
+
 ## 使用方式
+
 
 ```python
 # 采集层：整批共用一个会话（manager 已自动处理）
@@ -241,13 +285,14 @@ sensors_session: nodes=3, sensors=162, valued=86
 
 1. ~~采集层共享会话~~ ✅ 已完成（`utils/lhm/provider.py` + manager 批次包装）
 2. ~~打包验证~~ ✅ 已完成（`HWINFO_VERIFY_LHM=1` 自检入口，见「打包」节）
-3. **GPU 负载/显存改用 LHM** —— 下一项
+3. ~~GPU 负载/显存改用 LHM~~ ✅ 已完成（`utils/lhm/gpu_info.py` + 配对逻辑）
 4. 传感器类别：新增 `sensors` 类别（CPU 温度功耗、主板温度风扇电压、SSD SMART），
    需要同步 `core/constants.py`、`gui/values.py`、`gui/pages/detail.py`。
    **温度按 Coke 要求单独排在后面实现。**
 5. 静态规格迁移：按字段逐个从 WMI 切到 `read_smbios()`，每迁一个字段补一个对照测试。
 6. 管理员模式验证：本次打包自检是**非管理员**下跑的，提权后存储节点与
    CPU 温度才会出现，尚未在 EXE 里验证过提权路径。
+7. 观察若干版本后再考虑移除 pynvml。
 
 ## 待解决的已知问题
 

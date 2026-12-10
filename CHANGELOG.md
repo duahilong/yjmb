@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.2.6] - 2026-12-10
+
+### Changed
+
+- **GPU 负载与显存改由 LHM 提供**：`负载_百分比`、`显存使用_MB` 取自 LHM 的
+  `Load/GPU Core` 与 `SmallData/GPU Memory Used`；`显存_MB` 在原值不可用时由
+  `GPU Memory Total` 补齐。pynvml 降级为兜底（只填空值，不覆盖 LHM 读数）。
+- 采集类别含 `gpu`（或 `sensors`、或全量）时，LHM 会话以 `enable_sensors=True`
+  打开，读取传感器。
+
+### Added
+
+- `utils/lhm/gpu_info.py`：GPU 名称归一化、PCI 标识提取、指标抽取与三级配对
+  （名称 → PCI → 同厂商唯一候选；多候选一律放弃，避免串号）。
+- `tests/test_lhm_gpu.py`（17 项）：配对、语义等价、兜底不覆盖、显存判定。
+- `tools/probe_gpu_match.py`、`tools/verify_gpu_sources.py`：一次性诊断脚本。
+
+### Notes
+
+- **修正上一轮的判断**：LHM 的 Intel 核显节点没有 `GPU Core` 负载传感器，
+  只有 `D3D 3D` 等引擎计数器，语义不同，因此核显的负载/显存使用仍为 `null`，
+  不拿 D3D 计数器冒充整体负载。
+- 本机全量采集 A/B（LHM 开 vs 关）：1.57s vs 1.58s，无可测差异（并行采集掩盖）。
+
 ## [0.2.5] - 2026-12-10
 
 ### Fixed
