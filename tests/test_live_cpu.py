@@ -1,0 +1,125 @@
+"""tests/test_live_cpu.py - 总览页 CPU 实时卡片
+
+覆盖：
+1. Sparkline 的取值裁剪与空数据（不能因为脏数据画出越界曲线）
+2. 卡片副标题在"有温度/风扇""无传感器""无权限"三种情况下都给出明确文案
+3. 后台采样线程的信号契约（payload 字段齐全，缺失项是 None 而不是 0）
+"""
+import pytest
+
+from PySide6.QtWidgets import QApplication
+
+from gui.components import Sparkline, MetricCard
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+# ---------------------------------------------------------------- Sparkline
+
+
+def test_sparkline_clamps_out_of_range_values(qapp):
+    spark = Sparkline()
+    spark.set_values([-10, 0, 50, 100, 250])
+    assert spark._values == [0.0, 0.0, 50.0, 100.0, 100.0]
+
+
+def test_sparkline_keeps_only_latest_points(qapp):
+    spark = Sparkline(points=5)
+    for value in range(1, 10):
+        spark.append(value)
+    assert spark._values == [5.0, 6.0, 7.0, 8.0, 9.0]
+
+
+def test_sparkline_handles_empty_and_single(qapp):
+    """空或单点不应崩溃（paintEvent 会提前返回）。"""
+    spark = Sparkline(points=10)
+    spark.set_values([])
+    assert spark._values == []
+    spark.set_values([42])
+    assert spark._values == [42.0]
+    spark.grab()  # 触发绘制，不应抛异常
+
+
+def test_sparkline_paints_without_error(qapp):
+    spark = Sparkline()
+    spark.set_values([10, 30, 60, 90, 40])
+    spark.resize(200, 40)
+    spark.grab()
+
+
+# ---------------------------------------------------------------- MetricCard
+
+
+def test_metric_card_chart_mode_has_no_progress_bar(qapp):
+    card = MetricCard("cpu", "处理器", "25%", "温度 46 °C", chart=True)
+    assert card.chart is not None
+    assert card.progress is None
+
+
+def test_metric_card_set_data_updates_chart(qapp):
+    card = MetricCard("cpu", "处理器", "—", "", chart=True)
+    card.set_data("42%", "温度 46 °C · 风扇 1327 RPM", history=[10, 20, 42])
+    assert card.value_label.text() == "42%"
+    assert "1327" in card.subtitle_label.text()
+    assert card.chart._values == [10.0, 20.0, 42.0]
+
+
+# ---------------------------------------------------------------- 卡片文案
+
+
+def test_cpu_subtitle_includes_temp_fan_power():
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._live_temp = 46.0
+    page._live_fan = 1327.0
+    page._live_power = 38.5
+    subtitle = page._cpu_live_subtitle(25.0)
+    assert "46" in subtitle and "°C" in subtitle
+    assert "1327" in subtitle and "RPM" in subtitle
+    assert "38" in subtitle and "W" in subtitle
+
+
+def test_cpu_subtitle_without_sensors_explains_permission():
+    """读不到传感器时必须说明原因，不能显示 0 温度。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    assert "管理员" in page._cpu_live_subtitle(10.0)
+
+    page._live_sensor_error = "传感器不可用"
+    assert page._cpu_live_subtitle(10.0) == "传感器不可用"
+
+
+def test_on_live_cpu_updates_card_and_history():
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_cpu({"load": 33.3, "temp": 48, "fan": 1200, "power": 40})
+    assert page._live_load == pytest.approx(33.3)
+    assert page._live_temp == 48
+    assert len(page._cpu_history) == 1
+    assert page._metric_cards["cpu"].value_label.text() == "33%"
+
+
+def test_on_live_cpu_ignores_missing_load():
+    """load 为 None 时不能把卡片写成 'None%'。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_cpu({"load": None, "temp": 46, "fan": 1200, "power": 40})
+    assert page._live_load is None
+    assert page._metric_cards["cpu"].value_label.text() == "—"
+
+
+def test_live_history_is_bounded():
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    for index in range(120):
+        page._on_live_cpu({"load": index % 100, "temp": None, "fan": None, "power": None})
+    assert len(page._cpu_history) == 60

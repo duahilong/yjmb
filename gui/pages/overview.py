@@ -317,6 +317,16 @@ class OverviewPage(QWidget):
         self._warnings: list[str] = []
         self._elapsed = 0.0
         self._has_result = False
+
+        # 实时 CPU 采样（gui/live_cpu.py 推送）
+        from collections import deque
+
+        self._cpu_history: deque = deque(maxlen=60)
+        self._live_load: float | None = None
+        self._live_temp: float | None = None
+        self._live_fan: float | None = None
+        self._live_power: float | None = None
+        self._live_sensor_error: str = ""
         self._pending: list[str] = []
         self._query = ""
         self._closed = False
@@ -490,6 +500,7 @@ class OverviewPage(QWidget):
                 "暂无数据",
                 progress=0.0 if has_progress else None,
                 progress_label="使用率 —" if has_progress else "",
+                chart=(category == "cpu"),   # CPU 卡片画实时占用曲线
             )
             card.setProperty("category", category)
             _plain_labels(card)
@@ -662,20 +673,71 @@ class OverviewPage(QWidget):
         return "—", "暂无数据"
 
     def _render_cpu_metric(self) -> None:
+        """CPU 卡片显示实时占用 + 温度/风扇 + 占用曲线。
+
+        占用来自 ``LiveCpuWorker``（psutil，每秒）；温度与风扇来自同线程里
+        每 3 秒一次的 LHM 刷新。读数都由 ``_on_live_cpu`` 塞进实例字段，
+        这里在「采集完成」时把卡片刷新一次，保证状态文本一致。
+        """
         card = self._metric_cards["cpu"]
-        record = self._record("cpu")
-        if not record:
-            value, subtitle = self._metric_fallback("cpu", "正在采集处理器")
-            card.set_data(value, subtitle)
+        load = self._live_load
+        if load is None:
+            value, subtitle = self._metric_fallback("cpu", "正在等待采样")
+            card.set_data(value, subtitle, history=list(self._cpu_history))
             return
-        cores = _count(record.get("核心数"), "核")
-        threads = _count(record.get("线程数"), "线程")
-        frequency = _field(record, "基础频率_MHz")
-        value = cores if cores != values.MISSING else "—"
-        subtitle = _join(threads, frequency) or _text(record, "名称", "暂无数据")
-        if "cpu" in self._pending:
-            subtitle = _join(subtitle, "更新中")
-        card.set_data(value, subtitle)
+
+        card.set_data(
+            f"{load:.0f}%",
+            self._cpu_live_subtitle(load),
+            history=list(self._cpu_history),
+        )
+
+    def _cpu_live_subtitle(self, load: float) -> str:
+        """温度 · 风扇（读不到时给出原因，而不是编 0）。"""
+        parts = []
+        if self._live_temp is not None:
+            parts.append(f"温度 {self._live_temp:.0f} °C")
+        if self._live_fan is not None:
+            parts.append(f"风扇 {self._live_fan:.0f} RPM")
+        if self._live_power is not None:
+            parts.append(f"{self._live_power:.0f} W")
+        if parts:
+            return " · ".join(parts)
+        if self._live_sensor_error:
+            return self._live_sensor_error
+        return "温度/风扇需管理员权限"
+
+    def _on_live_cpu(self, payload: dict) -> None:
+        """接收后台采样：更新曲线与卡片。"""
+        load = payload.get("load")
+        if load is None:
+            return
+        if payload.get("temp") is not None:
+            self._live_temp = payload["temp"]
+        if payload.get("fan") is not None:
+            self._live_fan = payload["fan"]
+        if payload.get("power") is not None:
+            self._live_power = payload["power"]
+        self._live_load = float(load)
+        self._cpu_history.append(self._live_load)
+
+        card = self._metric_cards.get("cpu")
+        if card is not None:
+            card.set_data(
+                f"{self._live_load:.0f}%",
+                self._cpu_live_subtitle(self._live_load),
+                history=list(self._cpu_history),
+            )
+
+    def _on_live_cpu_error(self, message: str) -> None:
+        self._live_sensor_error = message
+        card = self._metric_cards.get("cpu")
+        if card is not None:
+            card.set_data(
+                f"{self._live_load:.0f}%" if self._live_load is not None else "—",
+                self._cpu_live_subtitle(self._live_load or 0.0),
+                history=list(self._cpu_history),
+            )
 
     def _render_memory_metric(self) -> None:
         card = self._metric_cards["memory"]

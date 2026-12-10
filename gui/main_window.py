@@ -40,6 +40,7 @@ class MainWindow(QMainWindow):
         self._enabled: list[str] = prefs.enabled_categories()
         self._current_category = "overview"
         self._close_after_worker = False
+        self._live_connected = False
 
         # Load theme state before constructing pages so icons and inline-colored
         # widgets are created with the correct palette from the start.
@@ -205,6 +206,9 @@ class MainWindow(QMainWindow):
         if not force and category == self._current_category and self.stack.currentWidget() is self._pages.get(category):
             return
         self._current_category = category
+        # 实时 CPU 采样只在总览页运行：LHM 每次刷新约 375ms，
+        # 离开总览就该停，别让后台白烧 CPU。
+        self._sync_live_cpu(category == "overview")
         if category == "overview":
             self.stack.setCurrentWidget(self.overview)
         elif category in ("settings", "about"):
@@ -236,6 +240,9 @@ class MainWindow(QMainWindow):
         from utils import startup_trace
 
         startup_trace.mark("COLLECT", "start_collect 进入")
+        # 采集批次会另开一个 LHM Computer，必须先停掉实时采样，
+        # 避免两个 Computer 同时持有 PawnIO 驱动句柄。
+        self._sync_live_cpu(False)
         enabled = prefs.enabled_categories()
         self._enabled = enabled
         self.command_bar.set_busy(True)
@@ -277,9 +284,26 @@ class MainWindow(QMainWindow):
     def _on_worker_finished(self) -> None:
         self.command_bar.set_busy(False)
         self._finish_worker()
+        # 采集结束，恢复总览页的实时采样
+        self._sync_live_cpu(self._current_category == "overview")
         if self._close_after_worker:
             self._close_after_worker = False
             self.close()
+
+    def _sync_live_cpu(self, should_run: bool) -> None:
+        """按需启停实时 CPU 采样线程（幂等）。"""
+        from gui import live_cpu
+
+        if should_run:
+            instance = live_cpu.worker()
+            if not self._live_connected:
+                # 信号只连一次；worker 实例长期复用，起停不重建
+                instance.sample.connect(self.overview._on_live_cpu)
+                instance.sensor_error.connect(self.overview._on_live_cpu_error)
+                self._live_connected = True
+            live_cpu.start_live_cpu()
+        else:
+            live_cpu.stop_live_cpu()
 
     def _finish_worker(self) -> None:
         worker = self._worker
@@ -399,6 +423,11 @@ class MainWindow(QMainWindow):
         self._apply_window_theme()
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        # 先停实时采样，释放它持有的 LHM 会话
+        from gui import live_cpu
+
+        live_cpu.stop_live_cpu()
+
         worker = self._worker
         if worker is not None and worker.isRunning():
             worker.requestInterruption()

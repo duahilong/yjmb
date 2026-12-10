@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtCore import QRectF
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy,
     QVBoxLayout, QWidget,
@@ -36,12 +36,83 @@ class Card(QFrame):
         return self._layout
 
 
+class Sparkline(QWidget):
+    """极简折线图：只画最近 N 个 0~100 的采样点，用于 CPU 占用曲线。
+
+    刻意不画坐标轴、刻度与网格——卡片只有 40px 高，任务管理器那种带坐标
+    的面积图放不下，会挤掉数值和温度。
+    """
+
+    def __init__(self, points: int = 60, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._points = max(2, int(points))
+        self._values: list[float] = []
+        self.setFixedHeight(theme.sp(40))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_values(self, values) -> None:
+        self._values = [max(0.0, min(100.0, float(v))) for v in values][-self._points:]
+        self.update()
+
+    def append(self, value: float) -> None:
+        self._values.append(max(0.0, min(100.0, float(value))))
+        if len(self._values) > self._points:
+            del self._values[:-self._points]
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        width = max(1, self.width())
+        height = max(1, self.height())
+        accent = QColor(theme.P["accent"])
+
+        # 底纹：100% 参考线，避免"平线"看不出量级
+        faint = QColor(theme.P["line"])
+        painter.setPen(QPen(faint, 1))
+        painter.drawLine(0, 1, width, 1)
+
+        if len(self._values) < 2:
+            painter.end()
+            return
+
+        step = width / (self._points - 1)
+        offset = (self._points - len(self._values)) * step
+        path = QPainterPath()
+        for index, value in enumerate(self._values):
+            x = offset + index * step
+            y = height - 2 - (value / 100.0) * (height - 4)
+            if index == 0:
+                path.moveTo(x, y)
+            else:
+                path.lineTo(x, y)
+
+        # 填充：半透明面积，视觉上更像任务管理器
+        fill = QPainterPath(path)
+        last_x = offset + (len(self._values) - 1) * step
+        fill.lineTo(last_x, height)
+        fill.lineTo(offset, height)
+        fill.closeSubpath()
+        area = QColor(accent)
+        area.setAlpha(48)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(area)
+        painter.drawPath(fill)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(accent, 2))
+        painter.drawPath(path)
+        painter.end()
+
+
 class MetricCard(Card):
     """Summary metric used on the overview page."""
 
     def __init__(self, icon: str, title: str, value: str, subtitle: str = "",
                  parent: QWidget | None = None, progress: float | None = None,
-                 progress_label: str = ""):
+                 progress_label: str = "", chart: bool = False):
         super().__init__(parent)
         self._layout.setContentsMargins(theme.sp(14), theme.sp(8), theme.sp(14), theme.sp(8))
         self._layout.setSpacing(theme.sp(4))
@@ -73,7 +144,14 @@ class MetricCard(Card):
         self.progress_label = QLabel(progress_label)
         self.progress_label.setObjectName("muted")
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight)
-        if progress is not None:
+        self.chart: Sparkline | None = None
+        if chart:
+            # 图表模式下不再堆进度条：同一块高度留给曲线
+            self.chart = Sparkline()
+            self.layout().addWidget(self.chart)
+            self.layout().addStretch(1)
+            self.progress_label.hide()
+        elif progress is not None:
             self.progress = QProgressBar()
             self.progress.setRange(0, 100)
             self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
@@ -85,11 +163,13 @@ class MetricCard(Card):
             self.progress_label.hide()
 
     def set_data(self, value: str, subtitle: str = "", progress: float | None = None,
-                 progress_label: str = "") -> None:
+                 progress_label: str = "", history=None) -> None:
         self.value_label.setText(value)
         self.subtitle_label.setText(subtitle)
         if self.progress is not None and progress is not None:
             self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
+        if self.chart is not None and history is not None:
+            self.chart.set_values(history)
         if progress_label:
             self.progress_label.setText(progress_label)
             self.progress_label.show()
