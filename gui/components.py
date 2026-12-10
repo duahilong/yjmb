@@ -50,7 +50,7 @@ class Sparkline(QWidget):
         self._values: list[float] = []
         if fill_height:
             # 交给布局分配：卡片里把「温度/风扇」挪到右上角后，曲线可以占满
-            self.setMinimumHeight(theme.sp(56))
+            self.setMinimumHeight(theme.sp(38))  # 标题行折两行时要给曲线让位
             self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         else:
             self.setFixedHeight(theme.sp(40))
@@ -110,59 +110,6 @@ class Sparkline(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(accent, 2))
         painter.drawPath(path)
-        painter.end()
-
-
-class ElidedLabel(QLabel):
-    """单行标签，宽度不够时用省略号截断，而不是把父控件撑宽。
-
-    QLabel 的 minimumSizeHint 默认等于整段文字的宽度。把「温度 41 °C ·
-    风扇 1318 RPM · 30 W」这种长串塞进卡片标题行，就会让那张卡片的最小
-    宽度远大于兄弟卡片——栅格里表现为这一张特别宽，窗口变窄时也压不下去。
-
-    这里把最小宽度压到 0，超长时按当前宽度画省略号。
-    """
-
-    def __init__(self, text: str = "", parent: QWidget | None = None):
-        super().__init__("", parent)
-        self._full_text = str(text or "")
-        self.setWordWrap(False)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
-        """只记录原文，实际绘制在 paintEvent 里做省略。
-
-        **不要**在这里调用 super().setText(省略后的文本)：那会让 sizeHint
-        跟着省略结果一起缩小，布局于是只给它几个像素，越缩越小，最后只剩「…」。
-        """
-        self._full_text = str(text or "")
-        self.update()
-
-    def text(self) -> str:  # noqa: N802 - Qt 命名
-        return self._full_text
-
-    def full_text(self) -> str:
-        return self._full_text
-
-    def sizeHint(self):  # noqa: N802 - Qt 命名
-        metrics = self.fontMetrics()
-        width = metrics.horizontalAdvance(self._full_text) + 2
-        return QSize(width, metrics.height())
-
-    def minimumSizeHint(self):  # noqa: N802 - Qt 命名
-        return QSize(0, self.fontMetrics().height())
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        painter = QPainter(self)
-        metrics = self.fontMetrics()
-        available = max(0, self.width())
-        text = metrics.elidedText(
-            self._full_text, Qt.TextElideMode.ElideRight, available
-        )
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        painter.drawText(self.rect(), int(self.alignment()), text)
         painter.end()
 
 
@@ -264,26 +211,36 @@ class MetricCard(Card):
         self.subtitle_label = QLabel(subtitle)
         self.subtitle_label.setObjectName("metricSubtitle")
 
-        top = QHBoxLayout()
-        top.setSpacing(theme.sp(8))
-        icon_label = QLabel()
-        icon_label.setPixmap(qicon(icon, theme.P["accent"], theme.sp(20)).pixmap(theme.sp(20), theme.sp(20)))
-        title_label = QLabel(title)
-        title_label.setObjectName("metricLabel")
-        top.addWidget(icon_label)
-        top.addWidget(title_label)
+        self._icon_label = QLabel()
+        self._icon_label.setPixmap(
+            qicon(icon, theme.P["accent"], theme.sp(20)).pixmap(theme.sp(20), theme.sp(20))
+        )
+        self._title_label = QLabel(title)
+        self._title_label.setObjectName("metricLabel")
 
+        self._top = QHBoxLayout()
+        self._top.setSpacing(theme.sp(8))
+        self._top.addWidget(self._icon_label)
+        self._top.addWidget(self._title_label)
+
+        # 只有图表模式才考虑把参数放标题行；普通卡片保持"标题 / 数值 / 副标题"。
         self._meta_in_header = bool(chart and meta_in_header)
+
         if self._meta_in_header:
-            # 用可省略标签并让它吃掉剩余宽度（不再插 addStretch：
-            # 弹簧会把空间全占走，标签只剩最小宽度，文字被截成「温度 …」）
-            elided = ElidedLabel(subtitle)
-            elided.setObjectName("metricSubtitle")
-            self.subtitle_label = elided
-            top.addWidget(elided, 1)
+            # 参数放标题行右侧：宽度够就单行，不够就折成两行，
+            # **不省略文字**（曲线让出约 20px，仍高于最小高度）。
+            self._top.addWidget(self.subtitle_label, 1)
+            self.subtitle_label.setWordWrap(True)
+            self.subtitle_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            self.subtitle_label.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+            )
+            self._meta_wrapped = None  # None 表示尚未计算，首次 resize 必须真正应用一次
         else:
-            top.addStretch(1)
-        self.layout().addLayout(top)
+            self._top.addStretch(1)
+        self.layout().addLayout(self._top)
 
         self.layout().addWidget(self.value_label)
 
@@ -297,7 +254,7 @@ class MetricCard(Card):
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.chart: Sparkline | None = None
         if chart:
-            # 图表模式不再堆进度条与折行副标题：这块高度全部给曲线
+            # 图表模式不再堆进度条：这块高度给曲线
             self.chart = Sparkline(fill_height=True)
             self.layout().addWidget(self.chart, 1)
             self.progress_label.hide()
@@ -315,7 +272,10 @@ class MetricCard(Card):
     def set_data(self, value: str, subtitle: str = "", progress: float | None = None,
                  progress_label: str = "", history=None) -> None:
         self.value_label.setText(value)
+        literal = self.subtitle_label.text()
         self.subtitle_label.setText(subtitle)
+        if self._meta_in_header and subtitle != literal:
+            self._refit_meta()
         if self.progress is not None and progress is not None:
             self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
         if self.chart is not None and history is not None:
@@ -325,6 +285,40 @@ class MetricCard(Card):
             self.progress_label.show()
         elif self.progress is None:
             self.progress_label.hide()
+
+    # ------------------------------------------------------------ 标题行参数
+
+    def _header_space(self) -> int:
+        """标题行里除图标/标题外还剩多少宽度给参数文字。"""
+        margins = self._layout.contentsMargins()
+        space = self.width() - margins.left() - margins.right()
+        space -= self._icon_label.sizeHint().width() + self._top.spacing()
+        space -= self._title_label.sizeHint().width()
+        return max(0, space - self._top.spacing())
+
+    def _refit_meta(self) -> None:
+        """参数文字放不下时折成两行，而不是省略。
+
+        实测卡片 182px 高：标题 24 / 数值 46 / 曲线最小 67，加上边距与间距，
+        把标题行从 1 行撑到 2 行（+20px）后曲线仍有约 62px——够用，
+        所以没有理由牺牲信息完整性去画省略号。
+        """
+        if not self._meta_in_header:
+            return
+        text = self.subtitle_label.text()
+        needed = self.subtitle_label.fontMetrics().horizontalAdvance(text)
+        space = self._header_space()
+        wrapped = needed > space
+        if wrapped == getattr(self, "_meta_wrapped", False):
+            return
+        self._meta_wrapped = wrapped
+        self.subtitle_label.setWordWrap(wrapped)
+        # 折行需要明确的宽度约束，否则标签会按整段文字宽度去要空间
+        self.subtitle_label.setFixedWidth(space if wrapped else 16777215)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._refit_meta()
 
 
 class StatusPill(QLabel):

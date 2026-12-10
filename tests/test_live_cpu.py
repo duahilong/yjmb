@@ -95,7 +95,8 @@ def test_metric_card_meta_in_header_reclaims_space_for_chart(qapp):
 
     # 曲线拿到弹性高度
     assert compact.chart.sizePolicy().verticalPolicy().name == "Expanding"
-    assert compact.chart.minimumHeight() >= 56
+    # 标题行可能折成两行，曲线最小高度相应下调（仍可读）
+    assert compact.chart.minimumHeight() >= 38
 
 
 def test_metric_card_meta_in_header_still_shows_text(qapp):

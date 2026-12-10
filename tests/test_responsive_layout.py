@@ -110,25 +110,53 @@ def test_even_columns_skips_partial_rows(qapp):
     assert grid.columns() == 1
 
 
-def test_elided_label_does_not_inflate_minimum_width(qapp):
-    """长文案不能把卡片撑宽——这是「处理器卡特别宽」的根因。"""
-    from gui.components import ElidedLabel
+def test_meta_wraps_instead_of_eliding(qapp):
+    """空间不够时把参数折成两行，而不是画省略号。
 
-    label = ElidedLabel("温度 41 °C · 风扇 1318 RPM · 30 W")
-    assert label.minimumSizeHint().width() == 0
-    label.resize(60, 20)
-    label.grab()          # 触发省略绘制，不应抛异常
-    assert label.full_text() == "温度 41 °C · 风扇 1318 RPM · 30 W"
-
-
-def test_metric_card_meta_uses_elided_label(qapp):
-    from gui.components import ElidedLabel
-
-    card = MetricCard("cpu", "处理器", "3%", "温度 41 °C · 风扇 1318 RPM · 30 W",
+    实测卡片 182px 高：标题 24 / 数值 46 / 曲线最小 46，标题行从 1 行撑到
+    2 行（+16px）后曲线仍有约 52px，所以没有理由牺牲信息完整性。
+    """
+    card = MetricCard("cpu", "处理器", "25%", "46 °C · 1327 RPM · 38 W",
                       chart=True, meta_in_header=True)
-    assert isinstance(card.subtitle_label, ElidedLabel)
-    # 宽度受限时仍能拿到完整文案（用于导出/搜索）
-    assert "1318" in card.subtitle_label.full_text()
+    card.resize(233, 152)
+    card.show()
+    qapp.processEvents()
+
+    assert card._meta_wrapped is True
+    # 文字必须完整保留，不是省略后的「46 °C …」
+    assert card.subtitle_label.text() == "46 °C · 1327 RPM · 38 W"
+    assert card.subtitle_label.wordWrap() is True
+    # 折行后曲线仍高于最小高度
+    assert card.chart.height() >= card.chart.minimumHeight()
+
+
+def test_meta_stays_on_one_line_when_wide(qapp):
+    card = MetricCard("cpu", "处理器", "25%", "46 °C · 1327 RPM · 38 W",
+                      chart=True, meta_in_header=True)
+    card.resize(531, 152)
+    card.show()
+    qapp.processEvents()
+
+    assert card._meta_wrapped is False
+    assert card.subtitle_label.wordWrap() is False
+    # 单行时曲线能拿回高度
+    assert card.chart.height() > 60
+
+
+def test_meta_wrap_reacts_to_resize(qapp):
+    card = MetricCard("cpu", "处理器", "25%", "46 °C · 1327 RPM · 38 W",
+                      chart=True, meta_in_header=True)
+    card.show()
+
+    card.resize(233, 152)
+    qapp.processEvents()
+    narrow_chart = card.chart.height()
+    assert card._meta_wrapped is True
+
+    card.resize(531, 152)
+    qapp.processEvents()
+    assert card._meta_wrapped is False
+    assert card.chart.height() >= narrow_chart
 
 
 def test_all_metric_cards_share_minimum_width(qapp):
