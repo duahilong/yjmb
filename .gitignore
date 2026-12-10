@@ -29,5 +29,25 @@ Desktop.ini
 config.yaml
 test_output.json
 
+# PyInstaller 中间产物
+build/hwinfo/
+build/hwinfo-cli/
+
+# 本机实测导出（体积大、含本机硬件信息，不入库；用 tools/ 下脚本可重新生成）
+docs/lhm-sensors/
+
+# 杂散/损坏文件，不参与构建
+collectors/pci_devices.py
+gui/pages/msinfo32.exe.mui
+_demo_pci.py
+.trae-html-share-packages/
+
+# 旧文档与早期原型
+docs/code-wiki/
+prototypes/hwinfo-concepts/
+prototypes/legacy_rows/
+prototypes/macos_rows/
+prototypes/showcase/
+
 # 测试
 .pytest_cache/
