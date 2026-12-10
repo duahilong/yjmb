@@ -113,6 +113,59 @@ class Sparkline(QWidget):
         painter.end()
 
 
+class ElidedLabel(QLabel):
+    """单行标签，宽度不够时用省略号截断，而不是把父控件撑宽。
+
+    QLabel 的 minimumSizeHint 默认等于整段文字的宽度。把「温度 41 °C ·
+    风扇 1318 RPM · 30 W」这种长串塞进卡片标题行，就会让那张卡片的最小
+    宽度远大于兄弟卡片——栅格里表现为这一张特别宽，窗口变窄时也压不下去。
+
+    这里把最小宽度压到 0，超长时按当前宽度画省略号。
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__("", parent)
+        self._full_text = str(text or "")
+        self.setWordWrap(False)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt 命名
+        """只记录原文，实际绘制在 paintEvent 里做省略。
+
+        **不要**在这里调用 super().setText(省略后的文本)：那会让 sizeHint
+        跟着省略结果一起缩小，布局于是只给它几个像素，越缩越小，最后只剩「…」。
+        """
+        self._full_text = str(text or "")
+        self.update()
+
+    def text(self) -> str:  # noqa: N802 - Qt 命名
+        return self._full_text
+
+    def full_text(self) -> str:
+        return self._full_text
+
+    def sizeHint(self):  # noqa: N802 - Qt 命名
+        metrics = self.fontMetrics()
+        width = metrics.horizontalAdvance(self._full_text) + 2
+        return QSize(width, metrics.height())
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt 命名
+        return QSize(0, self.fontMetrics().height())
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        metrics = self.fontMetrics()
+        available = max(0, self.width())
+        text = metrics.elidedText(
+            self._full_text, Qt.TextElideMode.ElideRight, available
+        )
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.rect(), int(self.alignment()), text)
+        painter.end()
+
+
 class ResponsiveGrid(QWidget):
     """按可用宽度自动决定列数的栅格容器。
 
@@ -124,11 +177,14 @@ class ResponsiveGrid(QWidget):
     """
 
     def __init__(self, min_item_width: int, max_columns: int = 4,
-                 gap: int | None = None, parent: QWidget | None = None):
+                 gap: int | None = None, even_columns: bool = False,
+                 parent: QWidget | None = None):
         super().__init__(parent)
         self._min_item = max(120, int(min_item_width))
         self._max_columns = max(1, int(max_columns))
         self._gap = theme.sp(12) if gap is None else gap
+        # 只在能整除的列数间切换：4 张卡宁可 2×2，也不要 3+1 那种残缺行
+        self._even_columns = bool(even_columns)
         self._items: list[QWidget] = []
         self._columns = 0
 
@@ -159,7 +215,12 @@ class ResponsiveGrid(QWidget):
             return 1
         usable = max(1, width)
         fit = (usable + self._gap) // (self._min_item + self._gap)
-        return max(1, min(self._max_columns, len(self._items), int(fit)))
+        limit = max(1, min(self._max_columns, len(self._items), int(fit)))
+        if self._even_columns:
+            for candidate in range(limit, 0, -1):
+                if len(self._items) % candidate == 0:
+                    return candidate
+        return limit
 
     def _relayout(self) -> None:
         columns = self._target_columns(self.width())
@@ -191,6 +252,9 @@ class MetricCard(Card):
         self._layout.setContentsMargins(theme.sp(14), theme.sp(8), theme.sp(14), theme.sp(8))
         self._layout.setSpacing(theme.sp(4))
         self.setFixedHeight(theme.sp(152))
+        # 四张卡共用同一个最小宽度：栅格按 stretch 均分，最小宽度不一致就会
+        # 出现"内容多的那张更宽、且压不下去"的情况。
+        self.setMinimumWidth(theme.sp(190))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self.value_label = QLabel(value)
@@ -208,17 +272,17 @@ class MetricCard(Card):
         title_label.setObjectName("metricLabel")
         top.addWidget(icon_label)
         top.addWidget(title_label)
-        top.addStretch(1)
 
-        # 图表模式把「温度 · 风扇 · 功耗」收到右上角，把纵向空间全留给曲线；
-        # 仍复用 subtitle_label，避免两套文案来源。
         self._meta_in_header = bool(chart and meta_in_header)
         if self._meta_in_header:
-            self.subtitle_label.setWordWrap(False)
-            self.subtitle_label.setAlignment(
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            )
-            top.addWidget(self.subtitle_label)
+            # 用可省略标签并让它吃掉剩余宽度（不再插 addStretch：
+            # 弹簧会把空间全占走，标签只剩最小宽度，文字被截成「温度 …」）
+            elided = ElidedLabel(subtitle)
+            elided.setObjectName("metricSubtitle")
+            self.subtitle_label = elided
+            top.addWidget(elided, 1)
+        else:
+            top.addStretch(1)
         self.layout().addLayout(top)
 
         self.layout().addWidget(self.value_label)

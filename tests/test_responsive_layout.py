@@ -8,7 +8,7 @@ import pytest
 
 from PySide6.QtWidgets import QApplication, QLabel
 
-from gui.components import ResponsiveGrid
+from gui.components import MetricCard, ResponsiveGrid
 
 
 @pytest.fixture(scope="module")
@@ -87,3 +87,57 @@ def test_empty_grid_is_safe(qapp):
     assert grid.items() == []
     grid.resize(100, 100)
     grid._relayout()
+
+
+def test_even_columns_skips_partial_rows(qapp):
+    """4 张卡宁可 2×2，也不要 3+1 那种落单的排列。"""
+    grid = _grid(4, min_item=230, max_columns=4)
+    grid._even_columns = True
+
+    # 能放下 3 列但放不下 4 列时，应退回 2 列
+    grid.resize(760, 200)
+    grid._relayout()
+    assert grid.columns() == 2
+
+    # 放得下 4 列就 4 列
+    grid.resize(1200, 200)
+    grid._relayout()
+    assert grid.columns() == 4
+
+    # 再窄就退回 1 列（连两列都放不下），同样不会出现残缺行
+    grid.resize(400, 200)
+    grid._relayout()
+    assert grid.columns() == 1
+
+
+def test_elided_label_does_not_inflate_minimum_width(qapp):
+    """长文案不能把卡片撑宽——这是「处理器卡特别宽」的根因。"""
+    from gui.components import ElidedLabel
+
+    label = ElidedLabel("温度 41 °C · 风扇 1318 RPM · 30 W")
+    assert label.minimumSizeHint().width() == 0
+    label.resize(60, 20)
+    label.grab()          # 触发省略绘制，不应抛异常
+    assert label.full_text() == "温度 41 °C · 风扇 1318 RPM · 30 W"
+
+
+def test_metric_card_meta_uses_elided_label(qapp):
+    from gui.components import ElidedLabel
+
+    card = MetricCard("cpu", "处理器", "3%", "温度 41 °C · 风扇 1318 RPM · 30 W",
+                      chart=True, meta_in_header=True)
+    assert isinstance(card.subtitle_label, ElidedLabel)
+    # 宽度受限时仍能拿到完整文案（用于导出/搜索）
+    assert "1318" in card.subtitle_label.full_text()
+
+
+def test_all_metric_cards_share_minimum_width(qapp):
+    cards = [
+        MetricCard("cpu", "处理器", "—", "温度 41 °C · 风扇 1318 RPM · 30 W",
+                   chart=True, meta_in_header=True),
+        MetricCard("memory", "内存", "—", "2 条 · 双通道", progress=0.5),
+        MetricCard("gpu", "显卡", "—", "NVIDIA", ),
+        MetricCard("storage", "存储", "—", "2 块磁盘"),
+    ]
+    widths = {card.minimumWidth() for card in cards}
+    assert len(widths) == 1, f"最小宽度不一致: {widths}"

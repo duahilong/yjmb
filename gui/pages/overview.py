@@ -483,7 +483,7 @@ class OverviewPage(QWidget):
         self._alerts_scroll.hide()
         content_layout.addWidget(self._alerts_scroll)
 
-        metrics_row = ResponsiveGrid(min_item_width=theme.sp(250), max_columns=4)
+        metrics_row = ResponsiveGrid(min_item_width=theme.sp(230), max_columns=4, even_columns=True)
         self._metric_cards: dict[str, MetricCard] = {}
         metric_specs = (
             ("cpu", "cpu", "处理器", False),
@@ -694,19 +694,24 @@ class OverviewPage(QWidget):
         )
 
     def _cpu_live_subtitle(self, load: float) -> str:
-        """温度 · 风扇（读不到时给出原因，而不是编 0）。"""
+        """温度 · 风扇 · 功耗（读不到时给出原因，而不是编 0）。
+
+        用紧凑写法（``46 °C · 1327 RPM · 38 W``）而不是
+        ``温度 46 °C · 风扇 1327 RPM``：标签只有卡片标题行剩下的那点宽度，
+        带上「温度 / 风扇」两个词在 1440 宽度下就会被省略号截掉。
+        """
         parts = []
         if self._live_temp is not None:
-            parts.append(f"温度 {self._live_temp:.0f} °C")
+            parts.append(f"{self._live_temp:.0f} °C")
         if self._live_fan is not None:
-            parts.append(f"风扇 {self._live_fan:.0f} RPM")
+            parts.append(f"{self._live_fan:.0f} RPM")
         if self._live_power is not None:
             parts.append(f"{self._live_power:.0f} W")
         if parts:
             return " · ".join(parts)
         if self._live_sensor_error:
             return self._live_sensor_error
-        return "温度/风扇需管理员权限"
+        return "需管理员权限"
 
     def _on_live_cpu(self, payload: dict) -> None:
         """接收后台采样：更新曲线与卡片。"""
