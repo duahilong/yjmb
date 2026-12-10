@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.2.8] - 2026-12-10
+
+### Changed
+
+- **总览「处理器」卡片改为实时监控**：占用百分比（大数字）+ 温度 / 风扇 /
+  功耗（副标题）+ 60 点占用曲线（底部面积图），替换原来静态的
+  「24 核 · 24 线程 · 1.69 GHz」。核心/线程/频率仍可在左侧「核心硬件」列表看到。
+- 占用用 `psutil` 每秒采样（1~5ms）；温度/风扇用 LHM 每 3 秒刷新一次
+  （实测 refresh 稳定 375ms，1Hz 会吃掉近 40% 单核）。
+- 采样线程只在总览页运行；`start_collect()` 前先停，避免与采集批次同时
+  持有两个 LHM Computer。
+
+### Added
+
+- `gui/live_cpu.py`：`LiveCpuWorker`（QThread）+ 全局起停接口。
+- `gui/components.py`：`Sparkline`（无坐标轴的极简面积图）、`MetricCard(chart=True)`。
+- `tests/test_live_cpu.py`（11 项）、`tools/bench_live_refresh.py`、
+  `tools/verify_live_cpu.py`、`prototypes/windows11/capture_live_cpu.py`。
+
+### Verified
+
+- 管理员实机：9 秒 7 个采样点，温度 46~47 °C、风扇 1363~1400 RPM、
+  功耗 40~45 W 全部有值；无权限时副标题显示「温度/风扇需管理员权限」。
+- 257 测试通过。
+
+### Known
+
+- 深色主题的该卡片未单独截图验证：离屏渲染切主题不稳定（浅/深结果互换）。
+  卡片颜色全部取自 `theme.P`，实际切换主题会跟随。
+
 ## [0.2.7] - 2026-12-10
 
 ### Changed
