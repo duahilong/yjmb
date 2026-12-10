@@ -25,8 +25,14 @@
 | 操作系统 | Windows 10 / 11 (64-bit)，WMI 服务正常 |
 | .NET | **.NET 10 运行时**（LHM 托管库依赖；缺省时 LHM 自动降级为纯 WMI） |
 | 驱动 | 可选：PawnIO 内核驱动（`winget install PawnIO`），CPU 温度/功耗等传感器需要 |
-| 权限 | 非必需；管理员可获取更完整的磁盘健康信息与 LHM 传感器数据 |
+| 权限 | **GUI 版自动请求管理员权限**（manifest `requireAdministrator`）：CPU 温度、主板传感器、SSD SMART 只有提权后可读。是否弹 UAC 取决于系统策略，见下 |
 | GUI | PySide6 6.5+ |
+
+> **关于提权**：`dist/HWInfo.exe` 双击即请求管理员权限。若系统策略为
+> 「不提示直接提升」（`ConsentPromptBehaviorAdmin=0`），则静默提权、无弹窗；
+> Windows 默认设置下会出现一次 UAC 确认框，这是系统行为。
+> 控制台版 `HWInfoCLI.exe` 保持普通权限，方便脚本调用（因此读不到温度类传感器）。
+> 细节见 [docs/lhm-integration.md](docs/lhm-integration.md)。
 
 > LHM 接入细节、字段判定标准与踩过的坑见 [docs/lhm-integration.md](docs/lhm-integration.md)。
 

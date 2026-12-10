@@ -154,10 +154,48 @@ LHM 的完整体检结果（463→610 个传感器、每项读数与单位）体
 | 传感器实例 | 463 | 610 |
 | 有值 | 384 | 606 |
 | 存储节点 | 0 | 2 块 NVMe |
-| CPU 温度 / 主板 SuperIO | 无 / 无 | 有 / 有 |
+| CPU 温度 / 主板 SuperIO | 无 / 无 | 51 个 / 7 温度 + 8 风扇 |
 
-因此 `LhmSnapshot.is_admin` 必须参与展示逻辑：非管理员时存储、DIMM、CPU 温度
-都属于「不可用」，不能当成「没有这项硬件」或「值为 0」。
+### 自动提权（0.2.7 起）
+
+GUI 版 EXE 的 manifest 声明了 `requireAdministrator`（`build/hwinfo.spec` 的
+`uac_admin=True`），**双击即请求管理员权限，Python 侧不需要任何额外代码**。
+
+是否弹 UAC 完全由系统策略决定，程序无法绕过：
+
+| 系统设置 | 双击后的表现 |
+|---|---|
+| `ConsentPromptBehaviorAdmin = 0`（组策略「不提示直接提升」）| **静默提权，无任何弹窗**（Coke 本机即此设置） |
+| Windows 默认（`= 5`，提示同意） | 出现一次 UAC 确认框，点「是」后启动 |
+| 标准用户账户 | 需要输入管理员用户名与密码 |
+
+**实测（本机，静默提权）**：启动轨迹记录 `admin=True`，主窗口显示耗时
+**735ms**，与提权前的 726ms 基本一致，即提权本身没有可感知的启动开销。
+
+**控制台版 `HWInfoCLI.exe` 保持 `asInvoker`**：脚本调用不应每次都弹 UAC。
+因此 CLI 在非管理员下读不到 CPU 温度/主板传感器，需要时自行以管理员运行。
+
+### 传感器组的代价（决定什么时候开什么组）
+
+管理员模式下逐组实测（`tools/bench_admin_lhm.py`）：
+
+| 组 | open | refresh | 内容 |
+|---|---|---|---|
+| cpu | 458 ms | 406 ms | 51 个 CPU 温度/功耗/频率 |
+| motherboard | 147 ms | 8 ms | 7 温度 + 8 风扇 + 14 电压 |
+| **memory（DIMM SPD）** | **2332 ms** | 33 ms | 内存时序与温度 |
+| gpu | 171 ms | 78 ms | 38 个传感器 |
+| storage | 133 ms | 33 ms | 2 块盘 SMART |
+
+**`memory` 组是唯一的大头（2.3 秒）**，不是 storage。因此：
+
+- `lhm.sensor_groups` 默认只有 `["gpu"]` —— 满足 GPU 负载显存，成本最低
+- `lhm.memory_spd: false` —— DIMM SPD 默认不读，需要时打开
+- 传感器页将来按需追加 `cpu` / `motherboard` / `storage`
+
+另注：LHM 的 **Intel 核显节点需要同时开启 `cpu` 组才会被枚举**，只开 `gpu`
+组只能看到独显。核显目前没有负载传感器，暂时不影响。
+
 
 ## 子进程不得弹控制台窗口
 

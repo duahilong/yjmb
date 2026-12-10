@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.2.7] - 2026-12-10
+
+### Changed
+
+- **GUI 版改为自动提权**：`build/hwinfo.spec` 设 `uac_admin=True`，manifest 变成
+  `requireAdministrator`，双击即请求管理员权限，Python 侧无需改动。
+  - 本机实测（`ConsentPromptBehaviorAdmin=0`）：静默提权、无弹窗，
+    启动轨迹 `admin=True`，主窗口显示 735ms（提权前 726ms，无可感知开销）。
+  - 默认 Windows 设置下仍会出现一次 UAC 确认框 —— 这是系统行为，无法绕过。
+  - `HWInfoCLI.exe` 保持 `asInvoker`，脚本调用不被 UAC 打断。
+- **传感器组拆分**：新增 `lhm.sensor_groups`（默认 `["gpu"]`）与
+  `lhm.memory_spd`（默认 `false`）。`groups` 只用于静态信息，`sensor_groups`
+  单独控制传感器开销。
+
+### Measured
+
+管理员模式逐组实测（`tools/bench_admin_lhm.py`）：
+
+| 组 | open | refresh | 内容 |
+|---|---|---|---|
+| cpu | 458 ms | 406 ms | 51 个 CPU 温度/功耗/频率 |
+| motherboard | 147 ms | 8 ms | 7 温度 + 8 风扇 + 14 电压 |
+| **memory（DIMM SPD）** | **2332 ms** | 33 ms | 内存时序与温度 |
+| gpu | 171 ms | 78 ms | 38 个传感器 |
+| storage | 133 ms | 33 ms | 2 块盘 SMART |
+
+结论：**瓶颈是 memory 组（2.3 秒），不是 storage**。因此 SPD 默认关闭，
+传感器组默认只开 gpu。
+
+### Added
+
+- `tools/bench_admin_lhm.py`（提权下逐组基准）、`tools/inspect_manifest.py`
+  （核对 EXE 的 manifest 与子系统）。
+
 ## [0.2.6] - 2026-12-10
 
 ### Changed
