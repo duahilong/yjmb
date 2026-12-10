@@ -1,5 +1,103 @@
 # Changelog
 
+## [0.2.5] - 2026-12-10
+
+### Fixed
+
+- **双击启动时黑框一闪**。根因是 pythonnet 初始化 coreclr 时，`clr_loader` 用
+  `subprocess.check_output` 执行 `dotnet --list-runtimes` 探测 .NET 运行时，
+  既无 `CREATE_NO_WINDOW` 也无隐藏 `startupinfo`，在无控制台的 GUI 进程里会分配
+  真正的控制台窗口。现于 `import clr` 之前替换该函数，改走
+  `utils.subprocess_safe`。
+  - 实测：`pythonw` 下直接执行该命令产生 **2 个**可见控制台窗口；
+    修复后启动轨迹中控制台窗口事件 **0 次**、未带 flags 的子进程 **0 次**。
+
+### Added
+
+- `utils/startup_trace.py` + `debug.cfg`：启动诊断（阶段时间戳、子进程审计、
+  控制台窗口监控、未捕获异常），默认关闭，`HWINFO_STARTUP_TRACE=1` 或
+  `debug.cfg` 里 `startup_trace=1` 启用，日志写 `%TEMP%\hwinfo_startup_<时间戳>.log`。
+- `tests/test_lhm.py` 新增 3 项 clr_loader 补丁回归测试。
+
+## [0.2.4] - 2026-12-10
+
+### Added
+
+- `utils/subprocess_safe.py`：子进程统一入口，强制 `CREATE_NO_WINDOW |
+  CREATE_NEW_PROCESS_GROUP` 与隐藏 `startupinfo`，杜绝 GUI 版 EXE 启动
+  子进程时弹出控制台窗口（黑框一闪）。
+- `tests/test_subprocess_safe.py`（9 项），含**回归守卫**：扫描全项目，
+  发现直接调用 `subprocess.run/Popen/call/check_output` 即失败。
+
+### Changed
+
+- `utils/powershell.py` 改为复用 `subprocess_safe`，不再自行拼接
+  `creationflags`，避免两套实现漂移。
+
+### Notes
+
+- 对照实测（pythonw 模拟无控制台父进程调用 netsh）：不带 flags 出现
+  5~6 次可见 `PseudoConsoleWindow`；经封装后 0 次。
+
+## [0.2.3] - 2026-12-10
+
+### Added
+
+- LHM 惰性刷新：`LhmSession(enable_sensors=False)` 为默认，不开启硬件组、
+  不遍历硬件树，只读 `Open()` 阶段已填充的 SMBIOS。本机 `Open()` 从
+  391~592ms 降到 10~11ms。
+- 打包自检入口：`HWINFO_VERIFY_LHM=1` 时进程只跑 LHM 加载验证后退出，
+  结果写入 `%TEMP%\hwinfo_lhm_verify.json`（`HWINFO_VERIFY_OUT` 可覆盖）。
+  用于验证 `console=False` 的单文件 EXE 里 pythonnet + coreclr 是否可用。
+- `build/hwinfo-cli.spec`：控制台变体 `dist/HWInfoCLI.exe`，便于在终端
+  直接跑 `--debug` / `--json` 排查问题。
+- CLI `--debug` 新增 LHM 诊断行（运行时/DLL 目录/会话状态/权限/耗时）。
+
+### Verified
+
+- **单文件 EXE 打包验证通过**：`frozen=true` 环境下 DLL 加载、`Computer.Open`、
+  SMBIOS 读取（主板/BIOS/CPU/2 条内存）、传感器遍历（162 个传感器）全部成功。
+- EXE 体积 52.42 MB（0.2.0 为 48.20 MB）。
+
+## [0.2.2] - 2026-12-10
+
+### Changed
+
+- **CPU 采集改为先 LHM 后 WMI**：名称、插槽、核心数、线程数四项由
+  LibreHardwareMonitorLib 的 SMBIOS 提供，读不到时自动回退 WMI。
+  其余字段（厂商、架构、基础频率、缓存、指令集、虚拟化、负载）保持原实现，
+  原因见 `docs/lhm-integration.md` 的字段判定表。
+- 采集批次共用一个 LHM 会话（`utils/lhm/provider.py`）：`Open()` 昂贵，
+  不允许各 collector 各自打开。
+
+### Fixed
+
+- pythonnet 每次新建 `IVisitor` 实现类会抛
+  `Duplicate type name within an assembly`，导致之后所有 `Computer` 构造失败。
+  Visitor 改为全局只注册一次。
+
+### Added
+
+- `utils/lhm/provider.py`、`tests/test_lhm_provider.py`（11 项）。
+
+## [0.2.1] - 2026-12-10
+
+### Added
+
+- LibreHardwareMonitorLib 接入层 `utils/lhm/`：托管 DLL 加载、`LhmSession` 生命周期、
+  归一化快照 `LhmSnapshot`、传感器类型与单位换算。**尚未接入任何 collector 或页面**，
+  现有采集行为不变。
+- `config/default.yaml` 新增 `lhm` 段：`enabled`、`fallback_to_wmi`、`groups`、`open_timeout`。
+- 打包配置纳入 `utils/lhm/runtimes` 与 `clr` 隐式导入。
+- 依赖 `pythonnet>=3.0.3`。
+- 文档 `docs/lhm-integration.md`、`utils/lhm/runtimes/README.md`。
+- 测试 `tests/test_lhm.py`（25 项，含真实会话的跳过保护）。
+
+### Notes
+
+- LHM 需要 .NET 10 运行时与 coreclr，DLL 必须平铺；单文件 EXE 加载尚未验证。
+- 非管理员下读取不到存储节点与 CPU 温度，见 `docs/lhm-integration.md`。
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

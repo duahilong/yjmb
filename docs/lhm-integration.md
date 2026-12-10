@@ -1,0 +1,261 @@
+# LibreHardwareMonitorLib 接入层
+
+本文记录 `utils/lhm/` 的设计、踩过的坑与后续接入步骤。规划背景见
+[librehardwaremonitorlib_guide.md](librehardwaremonitorlib_guide.md)。
+
+## 当前状态（2026-12-10）
+
+**已完成：基础层 + CPU 首批字段接入 + 黑框修复。** 九类采集的字段结构没有变化；
+CPU 的 4 个字段改由 LHM 提供，其余仍走 WMI。
+
+- `utils/lhm/loader.py` — 托管 DLL 发现与加载，失败不抛异常；含 clr_loader 黑框补丁
+- `utils/lhm/session.py` — `LhmSession`（Computer 生命周期）与 `LhmSnapshot`（归一化快照）
+- `utils/lhm/provider.py` — 一次采集批次内共享的会话（Open 昂贵，不能大家各开一个）
+- `utils/lhm/units.py` — 单位换算（下面单独说明）
+- `utils/lhm/sensor_types.py` — SensorType / HardwareType 到项目类别的映射
+- `utils/lhm/runtimes/` — 9 个托管 DLL（含来源与更新方法说明）
+- `utils/subprocess_safe.py` — 子进程统一入口，禁止弹控制台窗口
+- `utils/startup_trace.py` — 启动诊断（默认关闭）
+- `utils/verify_lhm.py` — 打包后 LHM 自检入口
+
+## 判断某个字段该不该走 LHM
+
+按顺序过四条，前一条能否决后一条：
+
+1. **LHM 有没有对应字段**——没有就继续用 WMI，不为迁而迁。
+2. **语义是否等价**——同名不同义不算。`MaxClockSpeed`（标称）
+   ≠ SMBIOS `MaxSpeed` ≠ 实时 `Clock`。
+3. **是否需要提权 / 是否昂贵**——只是省事但拖慢采集的，不值得。
+4. **是否做过对照验证**——只在本机比过一次的，标为实验性，不做默认来源。
+
+配套一条硬规则：**合并后的字段语义必须一致**，不能「有权限时给 A 含义、
+没权限时给 B 含义」。
+
+## CPU 字段判定结果（2026-12-10 实测）
+
+| 字段 | 来源 | 判定 |
+|---|---|---|
+| 名称 | LHM SMBIOS `Processors[0].Version` | ✅ 已切 |
+| 插槽 | LHM `SocketDesignation` | ✅ 已切 |
+| 核心数 | LHM `CoreCount` | ✅ 已切 |
+| 线程数 | LHM `ThreadCount` | ✅ 已切 |
+| 厂商 | WMI `Manufacturer` | ⏸ 待定：`GenuineIntel` vs `Intel(R) Corporation` |
+| 架构 | WMI `Architecture` | ❌ LHM 无等价字段 |
+| 基础频率 | WMI `MaxClockSpeed` | ❌ LHM 三个数含义都不同 |
+| L2/L3 缓存 | WMI `L2CacheSize/L3CacheSize` | ⏸ 待查：SMBIOS 缓存条目的单位与拓扑未定 |
+| 指令集 | 项目 CPUID 逻辑 | ❌ LHM 只给原始 CpuId 数据 |
+| 虚拟化 | WMI/系统状态 | ❌ 硬件支持 ≠ 系统已启用 |
+| 当前负载 | psutil | ⏸ 与温度一起延后到传感器阶段 |
+
+切换后 `python main.py --json` 输出与 WMI 版逐字段一致；全量采集耗时
+1.19~1.20s（改动前 1.1~1.2s），顺序采集 2.08s，错误 0。
+
+## 使用方式
+
+```python
+# 采集层：整批共用一个会话（manager 已自动处理）
+from core.manager import _lhm_batch
+
+with _lhm_batch(["cpu"]):
+    ...
+
+# collector 内：只读本批次缓存的 SMBIOS
+from utils.lhm import provider
+processor = provider.first_processor()
+snapshot = provider.snapshot()          # 同批次只真正刷新一次
+```
+
+## 必须遵守的约束
+
+1. **coreclr**：`loader` 会在导入 `clr` 前设置 `PYTHONNET_RUNTIME=coreclr`。
+   手动在别处 `import clr` 会绕过这一步，导致加载 .NET Framework 而失败。
+2. **DLL 平铺**：`runtimes/` 下不能按 TFM 分子目录。
+3. **进程内单实例**：LHM 内部非线程安全，`session.py` 用模块级锁串行化所有访问。
+4. **Visitor 只注册一次**：pythonnet 会把实现 CLR 接口的 Python 类注册成托管类型，
+   每次新建同类会抛 `Duplicate type name within an assembly`，随后**所有**
+   `Computer` 构造都失败。`_get_visitor()` 已做全局缓存。
+5. **null 与 NaN 都表示读不到**：`_number()` 统一转成 `None`。
+6. **批次必须成对**：`open_batch()` / `close_batch()` 用嵌套计数，
+   未真正开启的句柄退出时不得减深度。
+
+
+## 单位换算（踩坑记录）
+
+LHM 的 `SensorType` 只表示语义大类，**不保证数值尺度**。本机实测：
+
+| 现象 | 例子 | 处理 |
+|---|---|---|
+| 功率混在 `Load` 里 | NVIDIA `GPU Power` = 26.9（Load/%）| `units` 改判为 W |
+| `Data` 尺度不一 | 内存 `Memory Used` = 17.7（GB 数值）<br>显存 `GPU Memory Total` = 11264（MB 数值）| 分别按 GB / MB 换算成字节 |
+| 存储容量是 GB 数值 | `Total Space` = 1000.205 | 按 GB 换算 |
+
+规则按 `(类别, 类型, 传感器名)` 精确匹配，**匹配不到就原样返回**，绝不猜测。
+新增硬件时若发现数值明显不对，先来 `units.py` 加规则，不要在展示层做粗略除法。
+
+## 实测数据（不入库）
+
+LHM 的完整体检结果（463→610 个传感器、每项读数与单位）体积约 850 KB 且含本机
+硬件信息，**未纳入版本库**（`.gitignore` 已忽略 `docs/lhm-sensors/`）。
+
+需要复现时用 `tools/` 下的脚本 + 示例代码重新采集即可，采集入口见
+[utils/lhm/session.py](<D:/Code-Project/jkmb/utils/lhm/session.py>) 的
+`LhmSession.read_smbios()` 与 `refresh()`。
+
+## 权限与降级
+
+本机实测（LHM 0.9.6）：
+
+| | 非管理员 | 管理员 |
+|---|---|---|
+| 传感器实例 | 463 | 610 |
+| 有值 | 384 | 606 |
+| 存储节点 | 0 | 2 块 NVMe |
+| CPU 温度 / 主板 SuperIO | 无 / 无 | 有 / 有 |
+
+因此 `LhmSnapshot.is_admin` 必须参与展示逻辑：非管理员时存储、DIMM、CPU 温度
+都属于「不可用」，不能当成「没有这项硬件」或「值为 0」。
+
+## 子进程不得弹控制台窗口
+
+GUI 版 EXE 是 `WINDOWS_GUI` 子系统、没有自己的控制台。任何子进程如果不显式
+禁止，Windows 会为它分配新控制台窗口，用户看到的就是「黑框一闪」。
+
+实测（`pythonw.exe` 模拟无控制台父进程，调用 `netsh wlan show interfaces`）：
+
+| 方式 | 观察到可见控制台窗口 |
+|---|---|
+| 直接 `subprocess.run`（默认） | **5~6 次** `PseudoConsoleWindow` |
+| 经 `utils.subprocess_safe.run` | **0 次** |
+
+所以**所有**子进程统一走 [utils/subprocess_safe.py](<D:/Code-Project/jkmb/utils/subprocess_safe.py>)：
+
+```python
+from utils.subprocess_safe import run, run_text
+
+out = run_text(["netsh", "wlan", "show", "interfaces"], timeout=5, encoding="mbcs")
+```
+
+封装做的事：
+- `creationflags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`
+- `startupinfo` 强制 `SW_HIDE`（兜底：极少数程序无视标志位自己开窗）
+- 强制 `capture_output=True`，子进程不能直接写 GUI 的 stdout
+- `check=False`，返回码交给调用方，避免异常吞掉诊断信息
+
+`utils/powershell.py` 已改为复用该封装，不再自己拼 `creationflags`。
+`tests/test_subprocess_safe.py` 里有一条**回归守卫**：扫描全项目，发现
+`subprocess.run/Popen/call/check_output` 的直接调用就失败（白名单只有封装本体）。
+
+## 黑框根因：clr_loader 探测 .NET 运行时（已修复）
+
+**现象**：双击 `HWInfo.exe`（asInvoker，非管理员）启动时黑框一闪；右键「以管理员
+身份运行」则不出现。
+
+**根因**：`clr_loader/util/find.py:70`
+
+```python
+out = check_output([str(dotnet_cli), "--list-runtimes"], encoding="UTF8")
+```
+
+pythonnet 初始化 coreclr 时用它探测已安装的 .NET 运行时。该调用
+**既没有 `CREATE_NO_WINDOW`，也没有隐藏 `startupinfo`**，在无控制台的 GUI 进程里
+就会分配真正的控制台窗口。
+
+**实测证据**：
+
+| 场景 | 结果 |
+|---|---|
+| `pythonw` 下直接执行 `dotnet --list-runtimes` | **2 个**可见控制台窗口（`CASCADIA_HOSTING_WINDOW_CLASS` + `PseudoConsoleWindow`） |
+| 启动轨迹（修复前） | `SUBPROCESS_WARNING` 1 次，`CONSOLE_WINDOW_DETECTED` 1~2 次 |
+| 启动轨迹（修复后） | `SUBPROCESS_WARNING` **0** 次，`CONSOLE_WINDOW_DETECTED` **0** 次 |
+
+**修复**：`utils/lhm/loader.py` 的 `_patch_clr_loader_dotnet_probe()` 在
+`import clr` **之前**把 `clr_loader.util.find.find_runtimes_using_cli` 替换成走
+`utils/subprocess_safe` 的版本，输出解析逻辑与原实现一致。上游结构变化时静默
+放弃，不影响 LHM 可用性。
+
+注意：探测本身仍然发生（日志里能看到 `dotnet.EXE --list-runtimes`），只是现在
+带 `CREATE_NO_WINDOW=True startupinfo_hidden=True`，不再产生可见窗口。
+
+## 启动诊断（排障工具）
+
+`utils/startup_trace.py`，默认关闭，启用方式：
+
+- 环境变量 `HWINFO_STARTUP_TRACE=1`
+- EXE 同目录 / 项目根目录放 `debug.cfg`，内容 `startup_trace=1`
+- 日志路径：`%TEMP%\hwinfo_startup_<时间戳>.log`
+
+记录内容：
+
+- 各阶段时间戳（导入、依赖预热、QApplication、主窗口、采集开始/结束、各 collector 耗时）
+- **每一个子进程**（命令行 + `creationflags` + 是否带 `CREATE_NO_WINDOW`），未带则打 `SUBPROCESS_WARNING`
+- **控制台窗口监控**：25ms 采样 `ConsoleWindowClass` / `PseudoConsoleWindow` /
+  `CASCADIA_HOSTING_WINDOW_CLASS`，出现即记录 hwnd、owner pid、采样期间的新进程
+- 未捕获异常也写进同一份日志
+
+## 打包
+
+`build/hwinfo.spec` 已加入 `utils/lhm/runtimes` 与 `clr` 隐式导入。
+
+### 打包验证结果（2026-12-10，已通过）
+
+单文件 GUI EXE（`console=False`）没有 stderr，为此内置了自检入口：
+
+```powershell
+$env:HWINFO_VERIFY_LHM = "1"
+$env:HWINFO_VERIFY_OUT = "$env:TEMP\hwverify.json"
+.\dist\HWInfo.exe            # 自检后直接退出，不启动 GUI
+Get-Content $env:TEMP\hwverify.json
+```
+
+实测输出（`frozen: true` 即打包环境）：
+
+```
+load_runtime  : available=True, dll_dir=...\_MEI*\utils\lhm\runtimes, missing_optional=[]
+open_session  : available=True, open_ms=10.0, is_admin=False
+read_smbios   : BIOS P.60 / 主板 Z790MPOWER / CPU 24 核 24 线程 / 2 条 24GB DDR5
+sensors_session: nodes=3, sensors=162, valued=86
+```
+
+即 **pythonnet + coreclr + LHM 托管 DLL 在打包后的单文件 EXE 里可正常工作**，
+静态 SMBIOS 与传感器遍历都可用。
+
+另有一个控制台变体 `build/hwinfo-cli.spec`（`dist/HWInfoCLI.exe`），
+用于在终端直接跑 `--debug` 和 `--json`，排查现场问题更方便。
+
+注意事项：
+- EXE 体积 52.4 MB（改动前 48.2 MB），主要是 LHM 托管 DLL 与 pythonnet。
+
+## 惰性刷新（性能约束）
+`LhmSession(enable_sensors=False)` 是**默认**，此时：
+
+- 不开启任何硬件组（`IsCpuEnabled` 等全为 False）
+- 不注册 Visitor、不调用 `Accept`
+- 只读 `Open()` 阶段就已填充的 SMBIOS
+
+本机实测：开启 5 个硬件组 + 遍历一次硬件树，`Open()` 需 **391~592ms**；
+全部关闭后只需 **10~11ms**，快约 40 倍。当前采集流程没有任何传感器消费方，
+因此默认走惰性路径；做传感器展示时再传 `enable_sensors=True`。
+
+
+## 下一步（按顺序）
+
+1. ~~采集层共享会话~~ ✅ 已完成（`utils/lhm/provider.py` + manager 批次包装）
+2. ~~打包验证~~ ✅ 已完成（`HWINFO_VERIFY_LHM=1` 自检入口，见「打包」节）
+3. **GPU 负载/显存改用 LHM** —— 下一项
+4. 传感器类别：新增 `sensors` 类别（CPU 温度功耗、主板温度风扇电压、SSD SMART），
+   需要同步 `core/constants.py`、`gui/values.py`、`gui/pages/detail.py`。
+   **温度按 Coke 要求单独排在后面实现。**
+5. 静态规格迁移：按字段逐个从 WMI 切到 `read_smbios()`，每迁一个字段补一个对照测试。
+6. 管理员模式验证：本次打包自检是**非管理员**下跑的，提权后存储节点与
+   CPU 温度才会出现，尚未在 EXE 里验证过提权路径。
+
+## 待解决的已知问题
+
+- CPU 厂商字符串：WMI `GenuineIntel` vs SMBIOS `Intel(R) Corporation`，
+  切换会改变页面显示与搜索命中，需先定展示规范。
+- CPU 缓存：SMBIOS 每条缓存 `Size`（如 L3=33344）与项目现有 `L3缓存_MB=36`
+  口径不同，迁移前必须先确认单位与拓扑。
+- 存储设备与 Windows 磁盘的对应关系（`/nvme/0` → `Win32_DiskDrive`）未建立，
+  不能按枚举顺序配对。
+- 网络节点含大量 Npcap/WFP 虚拟项（本机 59 个），接入前需过滤。
+- `Open()` 在管理员模式下很慢，需要评估是否只在需要传感器时惰性初始化。

@@ -4,12 +4,14 @@
 
 ## 功能
 
-- **9 大类硬件采集**：并行采集，全量耗时约 1.3~2s，单模块失败不影响整体
+- **9 大类硬件采集**：并行采集，全量耗时约 1.2~1.5s，单模块失败不影响整体
+- **LibreHardwareMonitorLib 数据源**：CPU 名称/插槽/核心数/线程数改由 LHM 的 SMBIOS 提供，
+  读不到时自动回退 WMI；为后续温度/功耗/风扇等传感器能力打底
 - **多设备总览**：多条内存、多张显卡、多张网卡、多块磁盘逐台显示；显示器在详情页展示
 - **Windows 11 GUI**：左侧导航、顶部命令栏、双栏硬件分组、类别详情页、Settings 式设置页
 - **大字与密度**：紧凑 / 标准 / 大三档密度，默认标准大字，正文 15px
 - **主题**：浅色 / 深色 / 跟随 Windows 系统
-- **CLI 模式**：美化终端输出、JSON 输出、brief 简洁模式、`--debug` 调试
+- **CLI 模式**：美化终端输出、JSON 输出、brief 简洁模式、`--debug` 调试（含 LHM 诊断行）
 - **NVIDIA 显卡增强**：通过 pynvml 补充负载 / 显存实时数据
 - **离线 PCI ID 数据库**：内置 `data/pci.ids`，品牌翻译不依赖网络
 - **显示控制**：配置文件 `config.yaml` 或设置页控制各类别的采集与显示
@@ -21,8 +23,12 @@
 |------|------|
 | Python | ≥ 3.10 |
 | 操作系统 | Windows 10 / 11 (64-bit)，WMI 服务正常 |
-| 权限 | 非必需；管理员可获取更完整的磁盘健康信息 |
+| .NET | **.NET 10 运行时**（LHM 托管库依赖；缺省时 LHM 自动降级为纯 WMI） |
+| 驱动 | 可选：PawnIO 内核驱动（`winget install PawnIO`），CPU 温度/功耗等传感器需要 |
+| 权限 | 非必需；管理员可获取更完整的磁盘健康信息与 LHM 传感器数据 |
 | GUI | PySide6 6.5+ |
+
+> LHM 接入细节、字段判定标准与踩过的坑见 [docs/lhm-integration.md](docs/lhm-integration.md)。
 
 ## 安装
 
@@ -101,6 +107,13 @@ collect:
   timeout: 10
   parallel: true
 
+# LibreHardwareMonitorLib 数据源
+lhm:
+  enabled: true           # false 时完全走原有 WMI 路径
+  fallback_to_wmi: true   # LHM 不可用时回退 WMI
+  groups: [cpu, motherboard, memory, gpu, storage]
+  open_timeout: 15
+
 gui:
   theme: system
   density: standard
@@ -114,19 +127,52 @@ gui:
 
 ```bash
 build\build.bat
-# 产物: dist\HWInfo.exe（单文件，双击运行 GUI）
+# 产物: dist\HWInfo.exe（单文件 GUI，约 52 MB）
 ```
 
-打包包含 `data/pci.ids`、应用图标和 `config/default.yaml`。
+打包包含 `data/pci.ids`、应用图标、`config/default.yaml`、
+**`utils/lhm/runtimes/` 下的 9 个 LHM 托管 DLL**。
+
+另有控制台变体 `build/hwinfo-cli.spec` → `dist/HWInfoCLI.exe`，
+便于在终端直接跑 `--debug` / `--json` 排查问题。
+
+### 打包后自检
+
+GUI 版 `console=False` 没有 stderr，LHM 加载失败会静默回退 WMI，看不出来。
+用自检入口确认打包环境里 LHM 是否真的可用：
+
+```powershell
+$env:HWINFO_VERIFY_LHM = "1"
+$env:HWINFO_VERIFY_OUT = "$env:TEMP\hwverify.json"
+.\dist\HWInfo.exe
+Get-Content $env:TEMP\hwverify.json
+```
+
+正常结果应含 `"ok": true`、`"frozen": true`。
+
+### 启动诊断（排障用）
+
+默认关闭。需要排查启动问题时，在 EXE 同目录放 `debug.cfg`：
+
+```
+startup_trace=1
+```
+
+或在运行前设 `HWINFO_STARTUP_TRACE=1`。日志写到
+`%TEMP%\hwinfo_startup_<时间戳>.log`，包含各阶段时间戳、每个子进程
+（命令行 + 是否带 `CREATE_NO_WINDOW`）、以及是否出现控制台窗口。
 
 ## 测试
 
 ```bash
 python -m pytest
-# 当前 177 个用例通过
+# 当前 227 个用例通过
 ```
 
-覆盖采集解析、GPU 分类、CLI 类别解析、格式化输出、pci.ids、配置、调度、GUI 组件、多设备总览、详情/设置页、离屏集成链路与导出。
+覆盖采集解析、GPU 分类、CLI 类别解析、格式化输出、pci.ids、配置、调度、
+GUI 组件、多设备总览、详情/设置页、离屏集成链路与导出，以及
+**LHM 接入层**（加载/会话/单位换算/批次共享/黑框补丁）、
+**子进程统一封装**（含全项目直接调用 subprocess 的守卫）。
 
 ## 目录结构
 
@@ -143,15 +189,23 @@ core/            核心调度（CollectorManager、注册表、常量）
 collectors/      9 个采集模块
 formatters/      输出格式化（terminal / json）
 utils/           WMI 封装、pci.ids、注册表、PowerShell、格式化、日志
+  lhm/           LibreHardwareMonitorLib 接入层（加载/会话/批次/单位换算）
+  lhm/runtimes/  LHM 托管 DLL（打包必需）
+  subprocess_safe.py  子进程统一入口，禁止弹控制台窗口
+  startup_trace.py    启动诊断（默认关闭）
+  verify_lhm.py       打包后 LHM 自检入口
 config/          默认配置
 data/pci.ids     PCI ID 离线数据库
-build/           PyInstaller 打包配置
+build/           PyInstaller 打包配置（GUI / CLI 两个 spec）
+tools/           诊断脚本（窗口监控、黑框复现实验）
 tests/           单元与 GUI 集成测试
-docs/            需求、设计、GUI 规范与后端优化计划
+docs/            需求、设计、GUI 规范、后端优化计划、LHM 接入说明
+debug.cfg        调试开关（startup_trace=1 启用启动诊断）
 prototypes/      GUI 视觉原型与草图（不参与打包）
 ```
 
 ## 设计文档
 
+- [LibreHardwareMonitorLib 接入说明](docs/lhm-integration.md)
 - [Windows 11 GUI 设计规范](docs/GUI设计规范-Windows11.md)
 - [高保真草图与网页预览](prototypes/windows11/README.md)
