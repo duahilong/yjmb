@@ -1,6 +1,6 @@
 [project]
 name = "hwinfo"
-version = "0.2.0"
+version = "0.2.5"
 description = "Windows 硬件检测工具"
 requires-python = ">=3.10"
 dependencies = [
@@ -10,6 +10,7 @@ dependencies = [
     "pynvml>=11.5.0",
     "PyYAML>=6.0",
     "PySide6>=6.5",
+    "pythonnet>=3.0.3",
 ]
 
 [project.optional-dependencies]
@@ -36,3 +37,7 @@ build-backend = "setuptools.build_meta"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+
+
+
