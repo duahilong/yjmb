@@ -57,7 +57,15 @@ class GPUCollector(BaseCollector):
             gpu_info = self._parse_gpu(gpu)
             gpu_list.append(gpu_info)
 
-        # 尝试用 pynvml 补充 NVIDIA 显卡实时数据
+        # 先用 LHM 补实时数据（负载/显存），不可用时由 pynvml 兜底
+        try:
+            self._enrich_from_lhm(gpu_list)
+        finally:
+            # 内部配对用的设备 ID 不能泄漏到输出里
+            for item in gpu_list:
+                item.pop("_pnp_device_id", None)
+
+        # pynvml 兜底：只填 LHM 没给出的值
         self._enrich_nvidia_data(gpu_list)
 
         return {"显卡列表": gpu_list}
@@ -108,8 +116,10 @@ class GPUCollector(BaseCollector):
             "当前分辨率": resolution,
             "刷新率_Hz": gpu.CurrentRefreshRate or None,
             "状态": status,
-            "负载_百分比": None,   # 由 pynvml 补充
-            "显存使用_MB": None,   # 由 pynvml 补充
+            "负载_百分比": None,   # 由 LHM 补充，缺失时 pynvml 兜底
+            "显存使用_MB": None,   # 同上
+            # 仅供 LHM 配对使用，collect() 结束前会被移除
+            "_pnp_device_id": gpu.PNPDeviceID or "",
         }
 
     @staticmethod
@@ -268,8 +278,51 @@ class GPUCollector(BaseCollector):
 
         return "未知"
 
+    def _enrich_from_lhm(self, gpu_list: list[dict]) -> bool:
+        """用 LHM 的快照补充负载与显存，返回是否成功补充了任何数据。
+
+        只填「空着的」字段，不覆盖已有值——LHM 不可用或某项传感器缺失时
+        保持 None，交给 pynvml 兜底。
+        """
+        try:
+            from utils.lhm import provider
+            from utils.lhm import gpu_info
+
+            if not provider.is_active():
+                return False
+            stats = gpu_info.extract_stats(provider.snapshot())
+            if not stats:
+                return False
+        except Exception:
+            logger.debug("读取 LHM 显卡数据失败", exc_info=True)
+            return False
+
+        filled = False
+        for gpu in gpu_list:
+            entry = gpu_info.match(
+                stats,
+                gpu.get("名称") or "",
+                gpu.get("_pnp_device_id") or "",
+                _vendor_hint(gpu),
+            )
+            if not entry:
+                continue
+            if gpu.get("负载_百分比") is None and entry["load_pct"] is not None:
+                gpu["负载_百分比"] = entry["load_pct"]
+                filled = True
+            if gpu.get("显存使用_MB") is None and entry["vram_used_mb"] is not None:
+                gpu["显存使用_MB"] = entry["vram_used_mb"]
+                filled = True
+            if entry["vram_total_mb"] and _vram_looks_wrong(gpu.get("显存_MB")):
+                gpu["显存_MB"] = entry["vram_total_mb"]
+                filled = True
+        return filled
+
     def _enrich_nvidia_data(self, gpu_list: list[dict]) -> None:
-        """尝试用 pynvml 补充 NVIDIA 显卡的实时数据"""
+        """用 pynvml 补充 NVIDIA 显卡的实时数据。
+
+        作为 LHM 的**兜底**：只填仍为空的值，不覆盖 LHM 已经给出的读数。
+        """
         nvml = _get_nvml()
         if nvml is None:
             return
@@ -283,20 +336,54 @@ class GPUCollector(BaseCollector):
                 handle = nvml.nvmlDeviceGetHandleByIndex(i)
 
                 # GPU 利用率
-                try:
-                    util = nvml.nvmlDeviceGetUtilizationRates(handle)
-                    nvidia_gpus[i]["负载_百分比"] = util.gpu
-                except Exception:
-                    pass
+                if nvidia_gpus[i].get("负载_百分比") is None:
+                    try:
+                        util = nvml.nvmlDeviceGetUtilizationRates(handle)
+                        nvidia_gpus[i]["负载_百分比"] = util.gpu
+                    except Exception:
+                        pass
 
                 # 显存使用
                 try:
                     mem_info = nvml.nvmlDeviceGetMemoryInfo(handle)
-                    nvidia_gpus[i]["显存使用_MB"] = round(mem_info.used / (1024 ** 2))
+                    if nvidia_gpus[i].get("显存使用_MB") is None:
+                        nvidia_gpus[i]["显存使用_MB"] = round(mem_info.used / (1024 ** 2))
                     # WMI AdapterRAM 是 uint32，>4GB 会溢出成错误值；
-                    # pynvml 数据可靠，总是用它覆盖总量
-                    nvidia_gpus[i]["显存_MB"] = round(mem_info.total / (1024 ** 2))
+                    # 总量仍异常时用 pynvml 修正
+                    if _vram_looks_wrong(nvidia_gpus[i].get("显存_MB")):
+                        nvidia_gpus[i]["显存_MB"] = round(mem_info.total / (1024 ** 2))
                 except Exception:
                     pass
         except Exception:
             pass  # 初始化失败（无 N 卡等），跳过
+
+
+def _vendor_hint(gpu: dict) -> str | None:
+    """根据显卡条目推断 LHM 厂商类别，用于收窄配对候选。"""
+    name = (gpu.get("名称") or "").lower()
+    compat = (gpu.get("厂商") or "").lower()
+    text = f"{name} {compat}"
+    if "nvidia" in text:
+        return "nvidia"
+    if "amd" in text or "radeon" in text or "ati" in text:
+        return "amd"
+    if "intel" in text:
+        return "intel"
+    return None
+
+
+def _vram_looks_wrong(vram_mb) -> bool:
+    """判断显存总量是否缺失或不可用，需要被覆盖。
+
+    注意**不要**按数值大小判断：11264 MB（11 GB 卡）是完全正常的值。
+    WMI ``AdapterRAM`` 的 uint32 饱和/溢出问题已由
+    :meth:`GPUCollector._resolve_vram_mb` 处理，走到这里时该字段要么已经
+    可信，要么是 None。所以这里只判空与非正值。
+    """
+    if vram_mb is None:
+        return True
+    try:
+        return int(vram_mb) <= 0
+    except (TypeError, ValueError):
+        return True
+

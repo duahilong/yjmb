@@ -10,6 +10,20 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+# 这些类别需要 LHM 的**传感器**（实时读数），不能只读 SMBIOS。
+# 本机实测：全组开传感器 open≈254ms + refresh≈83ms；只读 SMBIOS 约 209ms。
+SENSOR_CATEGORIES = frozenset({"gpu", "sensors"})
+
+
+def _needs_sensors(categories: list[str] | None) -> bool:
+    """本次采集是否需要开启 LHM 传感器。
+
+    ``categories is None`` 表示采集全部类别，因此也需要。
+    """
+    if categories is None:
+        return True
+    return bool(SENSOR_CATEGORIES & set(categories))
+
 
 def _lhm_batch(categories: list[str] | None):
     """按配置开启 LHM 共享会话批次。
@@ -26,7 +40,7 @@ def _lhm_batch(categories: list[str] | None):
         if not settings.is_lhm_enabled():
             return provider.LhmBatch(False)
         groups = categories or settings.lhm_groups()
-        batch = provider.open_batch(groups)
+        batch = provider.open_batch(groups, enable_sensors=_needs_sensors(categories))
         if not provider.is_active():
             logger.debug("LHM 会话不可用: %s", provider.error() or "未开启")
         return batch
