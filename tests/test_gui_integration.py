@@ -171,6 +171,38 @@ def test_memory_names_use_channel_and_vendor():
     }) == "通道 A · Golden Empire · DDR5-7200"
 
 
+def test_overview_cpu_row_does_not_repeat_cores_and_threads():
+    """回归：CPU 行曾在右上角显示「24 核 · 24 线程」，下方 spec 又重复一遍。
+
+    summary 已经展示核心/线程，spec 只应放补充信息（频率）。
+    """
+    from gui.pages.overview import OverviewPage
+
+    summary, devices = OverviewPage._category_content("cpu", {
+        "名称": "Genuine Intel(R) 0000",
+        "核心数": 24,
+        "线程数": 24,
+        "基础频率_MHz": 1690,
+    })
+    assert summary == "24 核 · 24 线程"
+    assert devices[0][1] == "1.69 GHz"
+    assert "核" not in devices[0][1]
+    assert "线程" not in devices[0][1]
+
+
+def test_overview_cpu_row_without_frequency():
+    """没有频率时 spec 应为空，而不是回退去重复 summary。"""
+    from gui.pages.overview import OverviewPage
+
+    summary, devices = OverviewPage._category_content("cpu", {
+        "名称": "Intel Core i7",
+        "核心数": 8,
+        "线程数": 16,
+    })
+    assert summary == "8 核 · 16 线程"
+    assert devices[0][1] == ""
+
+
 def test_overview_motherboard_does_not_repeat_chipset():
     from gui.pages.overview import OverviewPage
 

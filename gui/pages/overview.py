@@ -855,8 +855,9 @@ class OverviewPage(QWidget):
                 _count(record.get("核心数"), "核"),
                 _count(record.get("线程数"), "线程"),
             ) or "处理器"
-            spec = _join(summary if summary != "处理器" else "",
-                         _field(record, "基础频率_MHz"))
+            # spec 只放补充信息：summary 已经显示在卡片右上角，
+            # 再拼一遍就会出现「24 核 · 24 线程」重复两行的观感。
+            spec = _join(_field(record, "基础频率_MHz"))
             return summary, [(_text(record, "名称", "处理器"), spec, "ok")]
 
         if category == "os":
