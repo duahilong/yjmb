@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 from core.constants import CATEGORY_LABELS
 from core.manager import CollectResult
 from gui import theme, values
-from gui.components import Card, DeviceGroupCard, InfoBar, MetricCard, StatusPill
+from gui.components import (Card, DeviceGroupCard, InfoBar, MetricCard, ResponsiveGrid, StatusPill)
 
 
 _LEFT_CATEGORIES = ("cpu", "memory", "gpu", "storage")
@@ -483,8 +483,7 @@ class OverviewPage(QWidget):
         self._alerts_scroll.hide()
         content_layout.addWidget(self._alerts_scroll)
 
-        metrics_row = QHBoxLayout()
-        metrics_row.setSpacing(theme.sp(12))
+        metrics_row = ResponsiveGrid(min_item_width=theme.sp(250), max_columns=4)
         self._metric_cards: dict[str, MetricCard] = {}
         metric_specs = (
             ("cpu", "cpu", "处理器", False),
@@ -507,16 +506,17 @@ class OverviewPage(QWidget):
             _plain_labels(card)
             _bind_clickable(card, category, self.category_selected.emit)
             self._metric_cards[category] = card
-            metrics_row.addWidget(card, 1)
-        content_layout.addLayout(metrics_row)
+        metrics_row.set_items(self._metric_cards.values())
+        content_layout.addWidget(metrics_row)
+        self._metrics_row = metrics_row
 
-        panels_row = QHBoxLayout()
-        panels_row.setSpacing(theme.sp(14))
+        # 左右面板：宽到能放下两列就并排，窄了就上下堆叠
+        panels_row = ResponsiveGrid(min_item_width=theme.sp(380), max_columns=2,
+                                    gap=theme.sp(14))
         self._left_panel = _GroupPanel("核心硬件")
         self._right_panel = _GroupPanel("系统与外设")
-        panels_row.addWidget(self._left_panel, 1)
-        panels_row.addWidget(self._right_panel, 1)
-        content_layout.addLayout(panels_row)
+        panels_row.set_items([self._left_panel, self._right_panel])
+        content_layout.addWidget(panels_row)
         self._panels_row = panels_row
 
         self._empty_card = Card()
@@ -826,10 +826,8 @@ class OverviewPage(QWidget):
         self._right_panel.set_cards(right_cards)
         has_cards = bool(left_cards or right_cards)
         self._panels_row.setEnabled(has_cards)
-        for index in range(self._panels_row.count()):
-            widget = self._panels_row.itemAt(index).widget()
-            if widget is not None:
-                widget.setVisible(has_cards)
+        for panel in self._panels_row.items():
+            panel.setVisible(has_cards)
 
         if has_cards:
             self._empty_card.hide()

@@ -5,8 +5,8 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from gui import theme
@@ -111,6 +111,73 @@ class Sparkline(QWidget):
         painter.setPen(QPen(accent, 2))
         painter.drawPath(path)
         painter.end()
+
+
+class ResponsiveGrid(QWidget):
+    """按可用宽度自动决定列数的栅格容器。
+
+    用于总览页：宽度够就一行四列（指标卡）/ 两列（左右面板），窄了自动
+    折成 2×2 或单列堆叠——否则卡片会被挤到 200px 出头，数字与文字折行、
+    甚至被裁掉。
+
+    只在列数真正变化时才重排，避免每次 resize 都重建布局导致闪烁。
+    """
+
+    def __init__(self, min_item_width: int, max_columns: int = 4,
+                 gap: int | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._min_item = max(120, int(min_item_width))
+        self._max_columns = max(1, int(max_columns))
+        self._gap = theme.sp(12) if gap is None else gap
+        self._items: list[QWidget] = []
+        self._columns = 0
+
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(self._gap)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def set_items(self, items) -> None:
+        """设置子控件（按顺序换行填充）。"""
+        for item in self._items:
+            item.setParent(None)
+        self._items = list(items)
+        for item in self._items:
+            # 先挂到栅格，具体位置在 _relayout 里定
+            self._grid.addWidget(item, 0, 0)
+        self._columns = 0
+        self._relayout()
+
+    def items(self) -> list[QWidget]:
+        return list(self._items)
+
+    def columns(self) -> int:
+        return self._columns
+
+    def _target_columns(self, width: int) -> int:
+        if not self._items:
+            return 1
+        usable = max(1, width)
+        fit = (usable + self._gap) // (self._min_item + self._gap)
+        return max(1, min(self._max_columns, len(self._items), int(fit)))
+
+    def _relayout(self) -> None:
+        columns = self._target_columns(self.width())
+        if columns == self._columns:
+            return
+        self._columns = columns
+        for index, item in enumerate(self._items):
+            row, column = divmod(index, columns)
+            self._grid.addWidget(item, row, column)
+        # 清掉多余的行/列拉伸，保证均分
+        for column in range(self._grid.columnCount()):
+            self._grid.setColumnStretch(column, 1 if column < columns else 0)
+        for row in range(self._grid.rowCount()):
+            self._grid.setRowStretch(row, 0)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._relayout()
 
 
 class MetricCard(Card):

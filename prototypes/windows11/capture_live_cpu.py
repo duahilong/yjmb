@@ -68,6 +68,19 @@ def render(app, dark: bool, name: str) -> None:
 
     window.grab().save(str(OUT / name))
     print("saved", name)
+
+    # 窄窗口：验证指标卡与面板自动换行，不再挤压文字
+    narrow = name.replace(".png", "-narrow.png")
+    window.resize(980, 900)
+    app.processEvents()
+    window.overview.set_result(result)
+    for value in WAVE:
+        window.overview._on_live_cpu(
+            {"load": value, "temp": 46, "fan": 1327, "power": 38.5})
+    app.processEvents()
+    window.grab().save(str(OUT / narrow))
+    print("saved", narrow)
+
     window.close()
     app.processEvents()
 
