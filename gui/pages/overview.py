@@ -500,7 +500,8 @@ class OverviewPage(QWidget):
                 "暂无数据",
                 progress=0.0 if has_progress else None,
                 progress_label="使用率 —" if has_progress else "",
-                chart=(category == "cpu"),   # CPU 卡片画实时占用曲线
+                chart=(category == "cpu"),          # CPU 卡片画实时占用曲线
+                meta_in_header=(category == "cpu"),  # 温度/风扇/功耗放右上角
             )
             card.setProperty("category", category)
             _plain_labels(card)

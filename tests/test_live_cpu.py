@@ -68,6 +68,43 @@ def test_metric_card_set_data_updates_chart(qapp):
     assert card.chart._values == [10.0, 20.0, 42.0]
 
 
+def test_metric_card_meta_in_header_reclaims_space_for_chart(qapp):
+    """温度/风扇/功耗移到右上角后，曲线要占满剩余高度。"""
+    from PySide6.QtCore import Qt
+
+    plain = MetricCard("cpu", "处理器", "25%", "温度 46 °C", chart=True)
+    compact = MetricCard("cpu", "处理器", "25%", "温度 46 °C",
+                         chart=True, meta_in_header=True)
+
+    assert plain._meta_in_header is False
+    assert compact._meta_in_header is True
+
+    # 主布局里不再有独立的副标题行
+    def has_subtitle_row(card):
+        layout = card.layout()
+        return any(
+            layout.itemAt(index).widget() is card.subtitle_label
+            for index in range(layout.count())
+        )
+
+    assert has_subtitle_row(plain) is True
+    assert has_subtitle_row(compact) is False
+
+    # 副标题贴右侧
+    assert compact.subtitle_label.alignment() & Qt.AlignmentFlag.AlignRight
+
+    # 曲线拿到弹性高度
+    assert compact.chart.sizePolicy().verticalPolicy().name == "Expanding"
+    assert compact.chart.minimumHeight() >= 56
+
+
+def test_metric_card_meta_in_header_still_shows_text(qapp):
+    card = MetricCard("cpu", "处理器", "—", "", chart=True, meta_in_header=True)
+    card.set_data("30%", "温度 48 °C · 风扇 1200 RPM · 40 W")
+    assert "48" in card.subtitle_label.text()
+    assert "1200" in card.subtitle_label.text()
+
+
 # ---------------------------------------------------------------- 卡片文案
 
 

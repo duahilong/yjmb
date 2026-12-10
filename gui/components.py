@@ -43,12 +43,18 @@ class Sparkline(QWidget):
     的面积图放不下，会挤掉数值和温度。
     """
 
-    def __init__(self, points: int = 60, parent: QWidget | None = None):
+    def __init__(self, points: int = 60, parent: QWidget | None = None,
+                 fill_height: bool = False):
         super().__init__(parent)
         self._points = max(2, int(points))
         self._values: list[float] = []
-        self.setFixedHeight(theme.sp(40))
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if fill_height:
+            # 交给布局分配：卡片里把「温度/风扇」挪到右上角后，曲线可以占满
+            self.setMinimumHeight(theme.sp(56))
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        else:
+            self.setFixedHeight(theme.sp(40))
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
     def set_values(self, values) -> None:
@@ -112,12 +118,20 @@ class MetricCard(Card):
 
     def __init__(self, icon: str, title: str, value: str, subtitle: str = "",
                  parent: QWidget | None = None, progress: float | None = None,
-                 progress_label: str = "", chart: bool = False):
+                 progress_label: str = "", chart: bool = False,
+                 meta_in_header: bool = False):
         super().__init__(parent)
         self._layout.setContentsMargins(theme.sp(14), theme.sp(8), theme.sp(14), theme.sp(8))
         self._layout.setSpacing(theme.sp(4))
         self.setFixedHeight(theme.sp(152))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self.value_label = QLabel(value)
+        self.value_label.setObjectName("metricValue")
+        self.value_label.setWordWrap(True)
+
+        self.subtitle_label = QLabel(subtitle)
+        self.subtitle_label.setObjectName("metricSubtitle")
 
         top = QHBoxLayout()
         top.setSpacing(theme.sp(8))
@@ -128,17 +142,23 @@ class MetricCard(Card):
         top.addWidget(icon_label)
         top.addWidget(title_label)
         top.addStretch(1)
+
+        # 图表模式把「温度 · 风扇 · 功耗」收到右上角，把纵向空间全留给曲线；
+        # 仍复用 subtitle_label，避免两套文案来源。
+        self._meta_in_header = bool(chart and meta_in_header)
+        if self._meta_in_header:
+            self.subtitle_label.setWordWrap(False)
+            self.subtitle_label.setAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            top.addWidget(self.subtitle_label)
         self.layout().addLayout(top)
 
-        self.value_label = QLabel(value)
-        self.value_label.setObjectName("metricValue")
-        self.value_label.setWordWrap(True)
         self.layout().addWidget(self.value_label)
 
-        self.subtitle_label = QLabel(subtitle)
-        self.subtitle_label.setObjectName("metricSubtitle")
-        self.subtitle_label.setWordWrap(True)
-        self.layout().addWidget(self.subtitle_label)
+        if not self._meta_in_header:
+            self.subtitle_label.setWordWrap(True)
+            self.layout().addWidget(self.subtitle_label)
 
         self.progress: QProgressBar | None = None
         self.progress_label = QLabel(progress_label)
@@ -146,10 +166,9 @@ class MetricCard(Card):
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.chart: Sparkline | None = None
         if chart:
-            # 图表模式下不再堆进度条：同一块高度留给曲线
-            self.chart = Sparkline()
-            self.layout().addWidget(self.chart)
-            self.layout().addStretch(1)
+            # 图表模式不再堆进度条与折行副标题：这块高度全部给曲线
+            self.chart = Sparkline(fill_height=True)
+            self.layout().addWidget(self.chart, 1)
             self.progress_label.hide()
         elif progress is not None:
             self.progress = QProgressBar()
