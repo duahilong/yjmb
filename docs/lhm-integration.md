@@ -153,6 +153,42 @@ processor = provider.first_processor()
 snapshot = provider.snapshot()          # 同批次只真正刷新一次
 ```
 
+## 内存卡片的实时监控（0.4.0）
+
+「内存」卡片与 CPU 卡片样式一致：占用百分比 + 右上角 DIMM 温度 + 占用曲线。
+
+| 指标 | 来源 | 成本 |
+|---|---|---|
+| 内存占用 | `psutil.virtual_memory().percent` | 可忽略 |
+| DIMM 温度 | LHM `memory` 组（SPD 走 SMBus） | **打开约 2.3 秒（一次性）**，之后每次 refresh 约 +30ms |
+
+实测（管理员，本机双条 Golden Empire DDR5）：
+
+```
+DIMM #0 = 30.5 °C    DIMM #2 = 29.25 °C
+open=3148ms  refresh=425ms（cpu 375 + memory 约 33 + 其他）
+```
+
+### 必须过滤"假温度"
+
+`memory` 节点下的 `Temperature` 传感器有一堆不是读数的：
+
+| 传感器名 | 是什么 | 是否显示 |
+|---|---|---|
+| `DIMM #0` / `DIMM #2` | 内存条温度 | ✅ |
+| `Thermal Sensor High Limit` (55) | SPD 里写的告警阈值 | ❌ |
+| `Thermal Sensor Critical High Limit` (85) | 上限阈值 | ❌ |
+| `Temperature Sensor Resolution` (0.25) | 分辨率 | ❌ |
+
+`utils/lhm/memory_info.py` 用正则 `^DIMM #?N$` 判定，并排除含
+`limit` / `resolution` / `threshold` 的名字。不做这层过滤，卡片上会冒出
+55 °C、85 °C、0.25 °C 三个"温度"。
+
+### 打开期间的空白
+
+SPD 打开要 2–3 秒。采样线程在这之前**先发一帧只有 psutil 的采样**
+（`sensors_ready: false`），曲线立刻开始动，温度等就绪后再补上。
+
 ## 必须遵守的约束
 
 1. **coreclr**：`loader` 会在导入 `clr` 前设置 `PYTHONNET_RUNTIME=coreclr`。

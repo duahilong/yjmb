@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0] - 2026-12-10
+
+### Added
+
+- **总览「内存」卡片改为实时监控**，与处理器卡片同一套样式：
+  大数字 = 内存占用百分比（`psutil.virtual_memory()`，每秒，免费）、
+  右上角 = **每根内存条的 DIMM 温度**（有几根显示几根，`30.5 °C · 29.2 °C`）、
+  底部 = 60 点占用曲线。容量/通道信息仍在左侧「核心硬件」列表。
+- `utils/lhm/memory_info.py`：`extract_dimm_temps()` / `extract_memory_load()`。
+  **只有名字形如 `DIMM #0` 的才是真实读数**，`Thermal Sensor High Limit`、
+  `Temperature Sensor Resolution` 之类阈值/分辨率必须过滤，否则会出现
+  55 °C / 85 °C / 0.25 °C 这种假温度。
+- 采样线程新增 `memory` 组：DIMM SPD 打开约 2.3 秒（一次性），
+  之后每次 refresh 只多约 30ms；打开期间**先发一帧只有 psutil 的采样**，
+  避免曲线一片空白。
+
+### Changed
+
+- `LiveCpuWorker` 的 payload 增加 `memory_load` / `memory_temps` / `sensors_ready`。
+
+### Verified
+
+- 管理员实机：占用 41%，`DIMM #0` 30.5 °C、`DIMM #2` 29.25 °C，8 次采样 7 次有温度。
+- 282 测试通过（新增 `test_memory_card.py` 13 项）。
+
 ## [0.3.2] - 2026-12-10
 
 ### Changed
