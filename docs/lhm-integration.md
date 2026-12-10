@@ -3,16 +3,20 @@
 本文记录 `utils/lhm/` 的设计、踩过的坑与后续接入步骤。规划背景见
 [librehardwaremonitorlib_guide.md](librehardwaremonitorlib_guide.md)。
 
-## 当前状态（2026-12-10）
+## 当前状态（2026-12-10，v0.4.0）
 
-**已完成：基础层 + CPU 首批字段接入 + 黑框修复。** 九类采集的字段结构没有变化；
-CPU 的 4 个字段改由 LHM 提供，其余仍走 WMI。
+**已完成：基础层 + CPU/GPU 字段接入 + 总览实时监控卡（处理器 / 内存）+ 黑框与提权。**
+九类采集的字段结构没有变化；CPU 的 4 个静态字段改由 LHM 提供，其余仍走 WMI。
+温度/风扇/功耗/DIMM 温度**不进入采集字典**，只在总览实时卡片展示。
 
 - `utils/lhm/loader.py` — 托管 DLL 发现与加载，失败不抛异常；含 clr_loader 黑框补丁
 - `utils/lhm/session.py` — `LhmSession`（Computer 生命周期）与 `LhmSnapshot`（归一化快照）
 - `utils/lhm/provider.py` — 一次采集批次内共享的会话（Open 昂贵，不能大家各开一个）
 - `utils/lhm/units.py` — 单位换算（下面单独说明）
 - `utils/lhm/sensor_types.py` — SensorType / HardwareType 到项目类别的映射
+- `utils/lhm/gpu_info.py` — 显卡名称归一化与 VEN/DEV 匹配（LHM ↔ WMI ↔ NVML）
+- `utils/lhm/memory_info.py` — DIMM 温度提取（过滤 SPD 阈值/分辨率）与内存占用
+- `gui/live_cpu.py` — 后台实时采样线程（psutil 每秒 + LHM 每 3 秒）
 - `utils/lhm/runtimes/` — 9 个托管 DLL（含来源与更新方法说明）
 - `utils/subprocess_safe.py` — 子进程统一入口，禁止弹控制台窗口
 - `utils/startup_trace.py` — 启动诊断（默认关闭）
@@ -93,17 +97,28 @@ GPU 指标需要 LHM 传感器，因此 `core/manager.py` 在采集类别包含 
 本机全量采集 A/B（LHM 开 vs 关）：1.57s vs 1.58s，**无可测差异**——CLI 并行采集
 中这段开销被 WMI 采集掩盖。
 
-## 总览 CPU 卡片的实时采样（0.2.8）
+## 总览 CPU 卡片的实时采样（0.2.8 起）
 
 总览左上角「处理器」卡片已完全改为实时监控：**占用百分比 + 温度/风扇/功耗 + 60 点占用曲线**。
 布局上温度/风扇/功耗收在卡片右上角（与标题同排），纵向空间全部给曲线。
 
-指标卡与左右面板由 ResponsiveGrid 按可用宽度自动换行（指标卡 4→2 列，
+指标卡与左右面板由 `ResponsiveGrid` 按可用宽度自动换行（指标卡 4↔2 列，
 面板 2→1 列），避免窄窗口把卡片挤塌导致文字折行与裁切。
 
-右上角那串温度/风扇/功耗用 ElidedLabel：最小宽度 0、超长自绘省略号。
-用普通 QLabel 时它的 minimumSizeHint 等于整段文字宽度，会把这一张卡撑得
-比其它宽，且窗口变窄也压不下去。
+### 三个布局坑（都是实测踩出来的）
+
+**1. 长文案会撑宽卡片。** 右上角那串「温度 · 风扇 · 功耗」若用普通 `QLabel`，
+它的 `minimumSizeHint` 等于整段文字宽度；栅格必须容纳这张卡的最小宽度，
+于是处理器卡比其它三张宽，且窗口变窄也压不下去。现在四张卡统一
+`setMinimumWidth`，按 stretch 均分（实测宽度差 ≤1px）。
+
+**2. 空间不够要折行，不要省略号。** 一度用自绘省略的 `ElidedLabel`，但那是在
+有空间的情况下丢信息——实测卡片 182px 高 = 边距 20 + 间距 10 + 标题 24 +
+数值 46 + 曲线 80，而曲线最小只需 46px，标题行撑到 2 行后曲线仍有 52px。
+现在改为标题行内 `wordWrap` 折行，文字完整保留。
+
+**3. 折行要防"越缩越小"。** 若在 `setText()` 里写入省略后的文本，`sizeHint`
+会跟着变小，布局只给几个像素，最后只剩「…」。正确做法是只存原文、绘制时再处理。
 
 **两个数据源必须分开**（依据 `tools/bench_live_refresh.py` 实测，管理员模式）：
 
@@ -156,6 +171,8 @@ snapshot = provider.snapshot()          # 同批次只真正刷新一次
 ## 内存卡片的实时监控（0.4.0）
 
 「内存」卡片与 CPU 卡片样式一致：占用百分比 + 右上角 DIMM 温度 + 占用曲线。
+**显示规则：有几根内存条报温度就显示几个**——两根显示 `30.5 °C · 29.2 °C`，
+一根只显示一个，一根都没有时显示「内存温度需管理员权限」。
 
 | 指标 | 来源 | 成本 |
 |---|---|---|
@@ -404,13 +421,16 @@ sensors_session: nodes=3, sensors=162, valued=86
 1. ~~采集层共享会话~~ ✅ 已完成（`utils/lhm/provider.py` + manager 批次包装）
 2. ~~打包验证~~ ✅ 已完成（`HWINFO_VERIFY_LHM=1` 自检入口，见「打包」节）
 3. ~~GPU 负载/显存改用 LHM~~ ✅ 已完成（`utils/lhm/gpu_info.py` + 配对逻辑）
-4. 传感器类别：新增 `sensors` 类别（CPU 温度功耗、主板温度风扇电压、SSD SMART），
+4. ~~管理员模式验证~~ ✅ 已完成（GUI manifest `requireAdministrator`，提权后 CPU 温度
+   51 个、主板风扇 8 个、NVMe 2 块全部可读，见「权限与降级」节）
+5. ~~总览处理器卡实时监控~~ ✅ 已完成（0.2.8，`gui/live_cpu.py`）
+6. ~~总览内存卡实时监控（DIMM 温度）~~ ✅ 已完成（0.4.0，`utils/lhm/memory_info.py`）
+7. **下一步**：显卡卡也做实时（占用/温度/显存曲线）——需先确认 LHM 的
+   GPU 温度/占用与 NVML 的口径差异
+8. 传感器类别：新增 `sensors` 类别（CPU 温度功耗、主板温度风扇电压、SSD SMART），
    需要同步 `core/constants.py`、`gui/values.py`、`gui/pages/detail.py`。
-   **温度按 Coke 要求单独排在后面实现。**
-5. 静态规格迁移：按字段逐个从 WMI 切到 `read_smbios()`，每迁一个字段补一个对照测试。
-6. 管理员模式验证：本次打包自检是**非管理员**下跑的，提权后存储节点与
-   CPU 温度才会出现，尚未在 EXE 里验证过提权路径。
-7. 观察若干版本后再考虑移除 pynvml。
+9. 静态规格迁移：按字段逐个从 WMI 切到 `read_smbios()`，每迁一个字段补一个对照测试。
+10. 观察若干版本后再考虑移除 pynvml。
 
 ## 待解决的已知问题
 
@@ -421,4 +441,8 @@ sensors_session: nodes=3, sensors=162, valued=86
 - 存储设备与 Windows 磁盘的对应关系（`/nvme/0` → `Win32_DiskDrive`）未建立，
   不能按枚举顺序配对。
 - 网络节点含大量 Npcap/WFP 虚拟项（本机 59 个），接入前需过滤。
-- `Open()` 在管理员模式下很慢，需要评估是否只在需要传感器时惰性初始化。
+- ~~`Open()` 在管理员模式下很慢，需要评估是否只在需要传感器时惰性初始化。~~
+  **已有结论**：实测 cpu 458ms / 主板 147ms / 内存(SPD) 2332ms / 显卡 171ms /
+  存储 133ms。已用「按组惰性启用」（`enable_sensors` + `sensor_groups`）应对；
+  内存组只在总览实时卡片需要 DIMM 温度时才开，且采样线程先发 psutil 帧，
+  不让 2.3 秒的 SPD 打开拖住曲线。

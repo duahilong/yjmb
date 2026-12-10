@@ -6,7 +6,13 @@
 
 - **9 大类硬件采集**：并行采集，全量耗时约 1.2~1.5s，单模块失败不影响整体
 - **LibreHardwareMonitorLib 数据源**：CPU 名称/插槽/核心数/线程数改由 LHM 的 SMBIOS 提供，
-  读不到时自动回退 WMI；为后续温度/功耗/风扇等传感器能力打底
+  读不到时自动回退 WMI；GPU 的负载/显存优先取 LHM，NVML 作回退
+- **总览实时监控卡（处理器 / 内存）**：大数字是占用百分比（`psutil` 每秒采样），
+  右上角叠加传感器读数，底部是 60 点占用曲线
+  - 处理器：`46 °C · 1327 RPM · 38 W`（温度 / 风扇 / 功耗）
+  - 内存：`30.5 °C · 29.2 °C`（**每根内存条一个 DIMM 温度**，有几根显示几根）
+  - 宽度不足时参数折行而非省略；采样只在总览页运行，切页即停
+- **响应式布局**：指标卡 4 ↔ 2 列、左右面板 2 → 1 列按可用宽度自动换行，窄窗口不挤压文字
 - **多设备总览**：多条内存、多张显卡、多张网卡、多块磁盘逐台显示；显示器在详情页展示
 - **Windows 11 GUI**：左侧导航、顶部命令栏、双栏硬件分组、类别详情页、Settings 式设置页
 - **大字与密度**：紧凑 / 标准 / 大三档密度，默认标准大字，正文 15px
@@ -172,12 +178,14 @@ startup_trace=1
 
 ```bash
 python -m pytest
-# 当前 227 个用例通过
+# 当前 282 个用例通过
 ```
 
 覆盖采集解析、GPU 分类、CLI 类别解析、格式化输出、pci.ids、配置、调度、
-GUI 组件、多设备总览、详情/设置页、离屏集成链路与导出，以及
-**LHM 接入层**（加载/会话/单位换算/批次共享/黑框补丁）、
+GUI 组件、多设备总览、详情/设置页、离屏集成链路与导出、
+**响应式布局**（列数切换 / even_columns / 折行）、
+**实时监控卡**（Sparkline 取值裁剪 / 折行 / 每根内存条温度 / 阈值过滤），
+**LHM 接入层**（加载/会话/单位换算/批次共享/黑框补丁），以及
 **子进程统一封装**（含全项目直接调用 subprocess 的守卫）。
 
 ## 目录结构
@@ -187,7 +195,8 @@ main.py          入口（无参数 → GUI，有参数 → CLI）
 cli/             CLI 解析与执行
 gui/
   shell.py       左侧导航 + 顶部命令栏
-  components.py  指标卡、设备组、属性组、InfoBar、开关等通用组件
+  components.py  指标卡、响应式栅格、迷你曲线、设备组、属性组、InfoBar、开关等通用组件
+  live_cpu.py    总览实时采样线程（psutil 每秒 + LHM 每 3 秒，只在总览页运行）
   pages/         总览、类别详情、设置、关于
   theme.py       Windows 11 / Fluent 2 主题 token 与 QSS
   worker.py      后台顺序采集线程
@@ -196,6 +205,8 @@ collectors/      9 个采集模块
 formatters/      输出格式化（terminal / json）
 utils/           WMI 封装、pci.ids、注册表、PowerShell、格式化、日志
   lhm/           LibreHardwareMonitorLib 接入层（加载/会话/批次/单位换算）
+  lhm/gpu_info.py     显卡名称归一与 VEN/DEV 匹配
+  lhm/memory_info.py  DIMM 温度提取（过滤 SPD 阈值/分辨率）
   lhm/runtimes/  LHM 托管 DLL（打包必需）
   subprocess_safe.py  子进程统一入口，禁止弹控制台窗口
   startup_trace.py    启动诊断（默认关闭）
@@ -213,5 +224,6 @@ prototypes/      GUI 视觉原型与草图（不参与打包）
 ## 设计文档
 
 - [LibreHardwareMonitorLib 接入说明](docs/lhm-integration.md)
+- [总览实时监控卡与响应式布局](docs/overview-live-cards.md)
 - [Windows 11 GUI 设计规范](docs/GUI设计规范-Windows11.md)
 - [高保真草图与网页预览](prototypes/windows11/README.md)
