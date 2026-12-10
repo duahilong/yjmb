@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0] - 2026-12-10
+
+### Fixed
+
+- **窄窗口下总览被挤压**：窗口变窄时四张指标卡被压到 208px，「11.0 GB」折成
+  两行、存储卡被裁到边缘，右侧面板文字溢出。现在按可用宽度自动换行：
+  - 指标卡：4 列 → 3 列（内容宽 <1300）→ 2 列（<900）
+  - 左右面板：2 列 → 1 列上下堆叠（<约 800）
+  - 实测窗宽 820/1000 → 指标 2 列 + 面板 1 列；1200 → 3 列；1440/1900 → 4 列
+
+### Added
+
+- `gui/components.py`：`ResponsiveGrid`（按宽度决定列数的栅格，列数不变时
+  不重排，避免闪烁）。
+- `tests/test_responsive_layout.py`（5 项）、`tools/probe_card_size.py`
+  （量各宽度下的实际卡片尺寸）。
+- 窄窗口截图 `prototypes/windows11/out/15-cpu-live-light-narrow.png`。
+
 ## [0.2.9] - 2026-12-10
 
 ### Changed
