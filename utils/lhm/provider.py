@@ -45,13 +45,17 @@ class LhmBatch:
 
 
 def open_batch(categories=("cpu", "motherboard", "memory", "gpu", "storage"),
-               enable_sensors: bool = False) -> LhmBatch:
+               enable_sensors: bool = False,
+               sensor_groups=None) -> LhmBatch:
     """开启一个共享会话批次。
 
     重复调用是安全的：嵌套调用只增加计数，最外层退出时才真正 ``Open()``/``Close()``。
 
     ``enable_sensors=False``（默认）只需要 SMBIOS 静态信息，不开启硬件组、
     不刷新硬件树；做传感器展示时再打开。
+
+    ``sensor_groups`` 单独控制传感器开哪些组——实测各组代价差异极大
+    （memory 组读 DIMM SPD 要 2.3 秒），默认只开 gpu。
     """
     global _session, _snapshot, _smbios, _depth, _categories
     with _LOCK:
@@ -59,7 +63,11 @@ def open_batch(categories=("cpu", "motherboard", "memory", "gpu", "storage"),
             _snapshot = None
             _smbios = None
             _categories = tuple(categories or ())
-            _session = LhmSession(categories=_categories, enable_sensors=enable_sensors)
+            _session = LhmSession(
+                categories=_categories,
+                enable_sensors=enable_sensors,
+                sensor_groups=sensor_groups,
+            )
         _depth += 1
         return LhmBatch(True)
 

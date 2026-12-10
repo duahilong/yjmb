@@ -111,11 +111,27 @@ class Settings:
         return bool(self._lhm().get("fallback_to_wmi", True))
 
     def lhm_groups(self) -> list[str]:
-        """需要开启的 LHM 硬件组"""
+        """需要开启的 LHM 硬件组（静态信息用）"""
         groups = self._lhm().get("groups")
         if not isinstance(groups, list) or not groups:
             return ["cpu", "motherboard", "memory", "gpu", "storage"]
         return [str(g) for g in groups]
+
+    def lhm_sensor_groups(self) -> list[str]:
+        """传感器采集只开这些组。
+
+        本机实测（管理员）：cpu 458ms / motherboard 147ms / gpu 171ms /
+        storage 133ms / memory **2332ms**（DIMM SPD）。默认只开 gpu，
+        其余按需加载，避免把每次采集拖慢两三秒。
+        """
+        groups = self._lhm().get("sensor_groups")
+        if isinstance(groups, list) and groups:
+            return [str(g) for g in groups]
+        return ["gpu"]
+
+    def lhm_memory_spd(self) -> bool:
+        """是否读取 DIMM SPD（温度/时序）。实测单次初始化约 2.3 秒。"""
+        return bool(self._lhm().get("memory_spd", False))
 
     def lhm_open_timeout(self) -> int:
         """首次打开 Computer 的软超时提示阈值（秒）"""

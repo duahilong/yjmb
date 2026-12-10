@@ -26,13 +26,20 @@ collect:
 lhm:
   enabled: true      # false 时完全走原有 WMI 路径
   fallback_to_wmi: true   # LHM 不可用时是否回退 WMI
-  # 开启的硬件组（越少初始化越快；storage/network 需要管理员权限才完整）
+  # 静态信息用的硬件组（只影响 SMBIOS 与 GPU 节点枚举）
   groups:
     - cpu
     - motherboard
     - memory
     - gpu
     - storage
+  # 传感器只开这些组，越少越快。本机实测（管理员模式）：
+  #   cpu 458ms / motherboard 147ms / gpu 171ms / storage 133ms / memory 2332ms
+  # memory 组读 DIMM SPD 要 2.3 秒，默认不在这里开，见 memory_spd。
+  sensor_groups:
+    - gpu
+  # DIMM SPD（时序/温度）很慢，默认关闭；需要时在传感器页按需加载
+  memory_spd: false
   open_timeout: 15   # 首次打开 Computer 的软超时提示阈值（秒）
 
 # GUI 设置

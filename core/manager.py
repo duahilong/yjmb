@@ -40,7 +40,15 @@ def _lhm_batch(categories: list[str] | None):
         if not settings.is_lhm_enabled():
             return provider.LhmBatch(False)
         groups = categories or settings.lhm_groups()
-        batch = provider.open_batch(groups, enable_sensors=_needs_sensors(categories))
+        sensor_groups = settings.lhm_sensor_groups()
+        if settings.lhm_memory_spd() and "memory" not in sensor_groups:
+            # DIMM SPD 很慢（本机约 2.3s），只在配置显式开启时才加入
+            sensor_groups = list(sensor_groups) + ["memory"]
+        batch = provider.open_batch(
+            groups,
+            enable_sensors=_needs_sensors(categories),
+            sensor_groups=sensor_groups,
+        )
         if not provider.is_active():
             logger.debug("LHM 会话不可用: %s", provider.error() or "未开启")
         return batch

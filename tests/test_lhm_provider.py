@@ -36,7 +36,7 @@ def test_nested_batches_share_depth(monkeypatch):
         error = ""
         is_admin = False
 
-        def __init__(self, categories=(), enable_sensors=False):
+        def __init__(self, categories=(), enable_sensors=False, sensor_groups=None):
             opened.append(tuple(categories))
 
         def refresh(self):
@@ -79,7 +79,7 @@ def test_snapshot_cached_within_batch(monkeypatch):
         error = ""
         is_admin = False
 
-        def __init__(self, categories=(), enable_sensors=False):
+        def __init__(self, categories=(), enable_sensors=False, sensor_groups=None):
             pass
 
         def refresh(self):
@@ -112,7 +112,7 @@ def test_smbios_cached_within_batch(monkeypatch):
         error = ""
         is_admin = False
 
-        def __init__(self, categories=(), enable_sensors=False):
+        def __init__(self, categories=(), enable_sensors=False, sensor_groups=None):
             pass
 
         def refresh(self):
@@ -140,7 +140,7 @@ def test_unavailable_session_returns_none(monkeypatch):
         error = "boom"
         is_admin = False
 
-        def __init__(self, categories=(), enable_sensors=False):
+        def __init__(self, categories=(), enable_sensors=False, sensor_groups=None):
             pass
 
         def refresh(self):
@@ -173,7 +173,7 @@ def _cpu_values(monkeypatch, processor):
         error = ""
         is_admin = False
 
-        def __init__(self, categories=(), enable_sensors=False):
+        def __init__(self, categories=(), enable_sensors=False, sensor_groups=None):
             pass
 
         def refresh(self):
@@ -240,3 +240,4 @@ def test_cpu_collector_falls_back_when_lhm_missing():
         assert key in data
     assert data["核心数"]
     assert data["线程数"]
+
