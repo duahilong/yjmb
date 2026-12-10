@@ -22,6 +22,9 @@ from gui.app import application_font, install_system_fonts
 from tests.conftest import sample_cpu_data, sample_full_data, sample_storage_data
 
 OUT = ROOT / "prototypes" / "windows11" / "out"
+MEM_WAVE = [39, 40, 41, 41, 42, 43, 44, 43, 42, 41, 40, 39,
+            38, 39, 40, 41, 42, 43, 44, 45, 44, 43, 42, 41]
+
 WAVE = [12, 18, 26, 41, 63, 78, 91, 74, 55, 38, 29, 24, 22, 31, 47, 66,
         82, 88, 67, 49, 35, 27, 21, 17, 15, 19, 28, 44, 58, 71, 83, 76,
         61, 45, 33, 26, 23, 20, 24, 34, 52, 68, 79, 72, 57, 41, 30, 25]
@@ -61,9 +64,13 @@ def render(app, dark: bool, name: str) -> None:
     window.show()
     app.processEvents()
 
-    for value in WAVE:
-        window.overview._on_live_cpu(
-            {"load": value, "temp": 46, "fan": 1327, "power": 38.5})
+    for index, value in enumerate(WAVE):
+        window.overview._on_live_cpu({
+            "load": value, "temp": 46, "fan": 1327, "power": 38.5,
+            "memory_load": MEM_WAVE[index % len(MEM_WAVE)],
+            "memory_temps": [{"name": "DIMM #0", "value": 30.5},
+                              {"name": "DIMM #2", "value": 29.3}],
+        })
     app.processEvents()
 
     window.grab().save(str(OUT / name))
@@ -74,9 +81,13 @@ def render(app, dark: bool, name: str) -> None:
     window.resize(980, 900)
     app.processEvents()
     window.overview.set_result(result)
-    for value in WAVE:
-        window.overview._on_live_cpu(
-            {"load": value, "temp": 46, "fan": 1327, "power": 38.5})
+    for index, value in enumerate(WAVE):
+        window.overview._on_live_cpu({
+            "load": value, "temp": 46, "fan": 1327, "power": 38.5,
+            "memory_load": MEM_WAVE[index % len(MEM_WAVE)],
+            "memory_temps": [{"name": "DIMM #0", "value": 30.5},
+                              {"name": "DIMM #2", "value": 29.3}],
+        })
     app.processEvents()
     window.grab().save(str(OUT / narrow))
     print("saved", narrow)

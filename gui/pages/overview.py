@@ -327,6 +327,11 @@ class OverviewPage(QWidget):
         self._live_fan: float | None = None
         self._live_power: float | None = None
         self._live_sensor_error: str = ""
+
+        # 内存卡片的实时数据（与 CPU 共用同一条采样）
+        self._mem_history: deque = deque(maxlen=60)
+        self._live_mem_load: float | None = None
+        self._live_mem_temps: list = []
         self._pending: list[str] = []
         self._query = ""
         self._closed = False
@@ -499,8 +504,9 @@ class OverviewPage(QWidget):
                 "暂无数据",
                 progress=0.0 if has_progress else None,
                 progress_label="使用率 —" if has_progress else "",
-                chart=(category == "cpu"),          # CPU 卡片画实时占用曲线
-                meta_in_header=(category == "cpu"),  # 温度/风扇/功耗放右上角
+                # CPU / 内存两张卡都画实时曲线，参数收在右上角
+                chart=(category in ("cpu", "memory")),
+                meta_in_header=(category in ("cpu", "memory")),
             )
             card.setProperty("category", category)
             _plain_labels(card)
@@ -714,7 +720,10 @@ class OverviewPage(QWidget):
         return "需管理员权限"
 
     def _on_live_cpu(self, payload: dict) -> None:
-        """接收后台采样：更新曲线与卡片。"""
+        """接收后台采样：更新 CPU 与内存两张卡。"""
+        # 内存部分先处理：即使 CPU 的 load 暂时取不到，内存也该更新
+        self._on_live_memory(payload)
+
         load = payload.get("load")
         if load is None:
             return
@@ -746,32 +755,49 @@ class OverviewPage(QWidget):
             )
 
     def _render_memory_metric(self) -> None:
+        """内存卡片：与 CPU 卡同一套样式——占用百分比 + 右上角 DIMM 温度 + 曲线。
+
+        容量/通道信息留在左侧「核心硬件」列表；这张卡只做实时监控。
+        """
         card = self._metric_cards["memory"]
-        record = self._record("memory")
-        if not record:
-            value, subtitle = self._metric_fallback("memory", "正在采集内存")
-            card.set_data(value, subtitle, 0.0, "使用率 —")
+        if self._live_mem_load is None:
+            value, subtitle = self._metric_fallback("memory", "正在等待采样")
+            card.set_data(value, subtitle, history=list(self._mem_history))
             return
-        total = record.get("总容量_GB")
-        used = record.get("已使用_GB")
-        sticks = values.items(record, "memory")
-        subtitle = _join(
-            _count(len(sticks), "条") if "内存条" in record else "",
-            _text(record, "通道模式"),
-        )
-        if not subtitle:
-            subtitle = "内存摘要"
-        if "memory" in self._pending:
-            subtitle = _join(subtitle, "更新中")
-        progress_label = (
-            f"已用 {values.gb(used)} / {values.gb(total)}"
-            if total is not None and used is not None else "使用率 —"
-        )
         card.set_data(
-            values.field_value("总容量_GB", total),
-            subtitle,
-            values.fraction(used, total),
-            progress_label,
+            f"{self._live_mem_load:.0f}%",
+            self._memory_live_subtitle(),
+            history=list(self._mem_history),
+        )
+
+    def _memory_live_subtitle(self) -> str:
+        """每根内存条一个温度，有几根显示几根。"""
+        temps = self._live_mem_temps or []
+        if temps:
+            return " · ".join(f"{item['value']:.1f} °C" for item in temps)
+        if self._live_sensor_error:
+            return self._live_sensor_error
+        if self._live_mem_load is not None:
+            return "内存温度需管理员权限"
+        return ""
+
+    def _on_live_memory(self, payload: dict) -> None:
+        """从同一条采样里更新内存卡片。"""
+        load = payload.get("memory_load")
+        if load is not None:
+            self._live_mem_load = float(load)
+            self._mem_history.append(self._live_mem_load)
+        temps = payload.get("memory_temps")
+        if temps is not None:
+            self._live_mem_temps = temps
+
+        card = self._metric_cards.get("memory")
+        if card is None:
+            return
+        card.set_data(
+            f"{self._live_mem_load:.0f}%" if self._live_mem_load is not None else "—",
+            self._memory_live_subtitle(),
+            history=list(self._mem_history),
         )
 
     def _render_gpu_metric(self) -> None:

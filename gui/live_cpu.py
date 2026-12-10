@@ -34,7 +34,7 @@ DEFAULT_SENSOR_EVERY = 3        # 每 N 次采样刷新一次温度/风扇
 class LiveCpuWorker(QThread):
     """后台采样 CPU 占用与温度/风扇，通过 ``sample`` 信号推给界面。"""
 
-    # dict: load / temp / fan / power，读不到的项为 None
+    # dict: load / temp / fan / power / memory_load / memory_temps，读不到的项为 None
     sample = Signal(object)
     # 传感器不可用时的原因（只发一次），界面据此显示「需管理员」之类提示
     sensor_error = Signal(str)
@@ -56,25 +56,41 @@ class LiveCpuWorker(QThread):
             return
 
         psutil.cpu_percent(interval=None)  # 预热，建立采样基线
+        psutil.virtual_memory()           # 同上
+
+        # 先发一次只有 psutil 的采样：内存组打开要 3 秒（DIMM SPD 走 SMBus），
+        # 不能让曲线在打开期间一片空白。
+        self.sample.emit({
+            "load": 0.0, "temp": None, "fan": None, "power": None,
+            "memory_load": None, "memory_temps": None, "sensors_ready": False,
+        })
         self._open_sensors()
 
         tick = 0
-        cached = {"temp": None, "fan": None, "power": None}
+        cached = {"temp": None, "fan": None, "power": None, "memory_temps": None}
         while not self.isInterruptionRequested():
             load = None
+            memory_load = None
             try:
                 load = psutil.cpu_percent(interval=None)
+                memory_load = psutil.virtual_memory().percent
             except Exception:
                 pass
 
             if tick % self._sensor_every == 0 and self._session is not None:
-                cached = self._read_sensors() or cached
+                fresh = self._read_sensors() or {}
+                for key in cached:
+                    if fresh.get(key) is not None:
+                        cached[key] = fresh[key]
 
             payload = {
                 "load": load,
                 "temp": cached.get("temp"),
                 "fan": cached.get("fan"),
                 "power": cached.get("power"),
+                "memory_load": memory_load,
+                "memory_temps": cached.get("memory_temps"),
+                "sensors_ready": self._session is not None,
             }
             if not self.isInterruptionRequested():
                 self.sample.emit(payload)
@@ -102,9 +118,11 @@ class LiveCpuWorker(QThread):
         try:
             from utils.lhm.session import LhmSession
 
+            # 内存组读 DIMM SPD 需要约 2.3 秒（一次性开销），换来每根内存条的
+            # 温度；之后每次 refresh 只多约 30ms。
             session = LhmSession(
                 enable_sensors=True,
-                sensor_groups=("cpu", "motherboard"),
+                sensor_groups=("cpu", "motherboard", "memory"),
             )
             if not session.available:
                 self.sensor_error.emit(session.error or "传感器不可用")
@@ -127,10 +145,15 @@ class LiveCpuWorker(QThread):
             return None
         if snapshot is None or not getattr(snapshot, "available", False):
             return None
+
+        from utils.lhm import memory_info
+
         return {
             "temp": snapshot.first_value("cpu", "Temperature", "CPU Package"),
             "fan": snapshot.first_value("motherboard", "Fan", "CPU Fan"),
             "power": snapshot.first_value("cpu", "Power", "CPU Package"),
+            # 有几根报几根；一根都没有就是空列表
+            "memory_temps": memory_info.extract_dimm_temps(snapshot),
         }
 
     def _close_sensors(self) -> None:

@@ -1,0 +1,175 @@
+"""tests/test_memory_card.py - 总览内存卡片与 DIMM 温度提取
+
+内存卡片与 CPU 卡片同一套样式：大数字=占用百分比、右上角=每根内存条的温度、
+底部=占用曲线。这里覆盖两点：
+1. 只有 ``DIMM #N`` 才是真温度，``Thermal Sensor High Limit`` 之类阈值不能混进来
+2. 有几根内存条就显示几个温度（0 / 1 / 2 根）
+"""
+import pytest
+
+from PySide6.QtWidgets import QApplication
+
+from utils.lhm.memory_info import (
+    extract_dimm_temps,
+    extract_memory_load,
+    is_dimm_temperature,
+)
+
+
+class FakeSnapshot:
+    """最小可用的 LHM 快照替身：只要 nodes() / available。"""
+
+    def __init__(self, nodes, available=True):
+        self._nodes = nodes
+        self.available = available
+
+    def nodes(self, category=None):
+        return list(self._nodes)
+
+
+def _mem_node(name, sensors):
+    return {"name": name, "identifier": "/memory", "sensors": sensors}
+
+
+def _temp(name, value):
+    return {"type": "Temperature", "name": name, "value": value, "unit": "°C"}
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+# ------------------------------------------------------------------ 提取层
+
+
+def test_only_dimm_readings_count_as_temperature():
+    assert is_dimm_temperature("DIMM #0")
+    assert is_dimm_temperature("DIMM #2")
+    assert is_dimm_temperature("DIMM 1")
+    # 阈值与分辨率不是读数
+    assert not is_dimm_temperature("Thermal Sensor High Limit")
+    assert not is_dimm_temperature("Thermal Sensor Low Limit")
+    assert not is_dimm_temperature("Temperature Sensor Resolution")
+    assert not is_dimm_temperature("")
+
+
+def test_extract_two_dimm_temps():
+    snapshot = FakeSnapshot([
+        _mem_node("Total Memory", [{"type": "Load", "name": "Memory", "value": 41.2}]),
+        _mem_node("Golden Empire (#0)", [
+            _temp("DIMM #0", 30.5),
+            _temp("Thermal Sensor High Limit", 55.0),
+            _temp("Temperature Sensor Resolution", 0.25),
+        ]),
+        _mem_node("Golden Empire (#2)", [
+            _temp("DIMM #2", 29.25),
+            _temp("Thermal Sensor Critical High Limit", 85.0),
+        ]),
+    ])
+    assert extract_dimm_temps(snapshot) == [
+        {"name": "DIMM #0", "value": 30.5},
+        {"name": "DIMM #2", "value": 29.25},
+    ]
+
+
+def test_extract_single_dimm_temp():
+    snapshot = FakeSnapshot([
+        _mem_node("Golden Empire (#0)", [_temp("DIMM #0", 33.0)]),
+    ])
+    assert extract_dimm_temps(snapshot) == [{"name": "DIMM #0", "value": 33.0}]
+
+
+def test_extract_no_temperature_returns_empty():
+    snapshot = FakeSnapshot([
+        _mem_node("Total Memory", [{"type": "Load", "name": "Memory", "value": 50.0}]),
+    ])
+    assert extract_dimm_temps(snapshot) == []
+
+
+def test_extract_temps_sorted_by_dimm_index():
+    snapshot = FakeSnapshot([
+        _mem_node("A (#2)", [_temp("DIMM #2", 29.0)]),
+        _mem_node("B (#0)", [_temp("DIMM #0", 31.0)]),
+    ])
+    assert [item["name"] for item in extract_dimm_temps(snapshot)] == ["DIMM #0", "DIMM #2"]
+
+
+def test_extract_handles_unavailable_snapshot():
+    assert extract_dimm_temps(None) == []
+    assert extract_dimm_temps(FakeSnapshot([], available=False)) == []
+
+
+def test_extract_memory_load():
+    snapshot = FakeSnapshot([
+        _mem_node("Total Memory", [
+            {"type": "Data", "name": "Memory Used", "value": 18.8},
+            {"type": "Load", "name": "Memory", "value": 41.23},
+        ]),
+        _mem_node("Golden Empire (#0)", [_temp("DIMM #0", 30.0)]),
+    ])
+    assert extract_memory_load(snapshot) == 41.2
+
+
+def test_extract_memory_load_missing():
+    assert extract_memory_load(None) is None
+    assert extract_memory_load(FakeSnapshot([])) is None
+
+
+# ------------------------------------------------------------------ 卡片文案
+
+
+def test_memory_card_shows_two_temps(qapp):
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({
+        "memory_load": 41.0,
+        "memory_temps": [{"name": "DIMM #0", "value": 30.5},
+                         {"name": "DIMM #2", "value": 29.25}],
+    })
+    card = page._metric_cards["memory"]
+    assert card.value_label.text() == "41%"
+    subtitle = card.subtitle_label.text()
+    assert "30.5" in subtitle and "29.2" in subtitle  # 29.25 按 .1f 舍入后是 29.2
+    assert subtitle.count("°C") == 2
+
+
+def test_memory_card_shows_one_temp(qapp):
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({
+        "memory_load": 55.0,
+        "memory_temps": [{"name": "DIMM #0", "value": 33.0}],
+    })
+    subtitle = page._metric_cards["memory"].subtitle_label.text()
+    assert subtitle == "33.0 °C"
+
+
+def test_memory_card_without_temps_explains_permission(qapp):
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({"memory_load": 40.0, "memory_temps": []})
+    subtitle = page._metric_cards["memory"].subtitle_label.text()
+    assert "管理员" in subtitle
+
+
+def test_memory_card_history_is_bounded(qapp):
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    for _ in range(100):
+        page._on_live_memory({"memory_load": 40.0, "memory_temps": None})
+    assert len(page._mem_history) == 60
+
+
+def test_memory_card_has_chart_like_cpu(qapp):
+    from gui.components import MetricCard
+
+    card = MetricCard("memory", "内存", "—", "", chart=True, meta_in_header=True)
+    assert card.chart is not None
+    assert card._meta_in_header is True
+    assert card.progress is None
