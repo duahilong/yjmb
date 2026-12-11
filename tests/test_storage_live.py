@@ -150,7 +150,8 @@ def test_storage_card_names_disk_when_not_system_disk(qapp):
     disks = extract_storage_live(FakeSnapshot([_disk("GXF-512 PRO")]))
     page._on_live_storage({"storage_disks": disks})
     subtitle = page._metric_cards["storage"].subtitle_label.text()
-    assert subtitle == "38 °C"                      # 不显示盘符/型号
+    # 不显示盘符/型号，但必须标明「这不是系统盘」
+    assert subtitle == "38 °C · 非系统盘"
     assert page._live_disk_is_system is False
 
 

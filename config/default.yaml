@@ -34,13 +34,13 @@ lhm:
     - storage
   # 传感器开哪些组，越少越快。本机实测（管理员模式）：
   #   cpu 211ms / motherboard +300ms / gpu 171ms / storage 133ms / memory 4.6s
-  # 注：总览的实时监控固定只刷 cpu + motherboard + memory（跳过显卡/存储），
-  #     见 gui/live_cpu.py 的 LIVE_CATEGORIES；这里供采集流程使用。
+  # 注：总览的实时监控刷 cpu + motherboard + memory + gpu，存储走单独 6 秒节奏
+  #     （见 gui/live_cpu.py 的 LIVE_CATEGORIES / STORAGE_MAX_AGE_S）；这里供采集流程使用。
   # memory 组读 DIMM SPD 要 4.6 秒，默认不在这里开，见 memory_spd。
   sensor_groups:
     - gpu
   # DIMM SPD（时序/温度）：总览内存卡要显示每根内存条的温度，所以默认 true。
-  # 采样线程会**先**只开 cpu + motherboard 出首帧温度，再补开 memory 组
+  # 采样线程会**先**只开 cpu + motherboard + gpu 出首帧温度，再补开 memory/storage 组
   # （Open 要 4.6s），所以不会拖慢首帧；设 false 则永远不开，内存卡不显示温度。
   memory_spd: true
   open_timeout: 15   # 首次打开 Computer 的软超时提示阈值（秒）

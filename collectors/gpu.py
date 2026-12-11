@@ -35,6 +35,37 @@ def _get_nvml():
     return _NVML
 
 
+# ---------------------------------------------------------------- 显卡分类
+
+def _normalize_gpu_name(text: str | None) -> str:
+    """归一化显卡名：去掉商标标记、统一小写、压缩空白。
+
+    ``Intel(R) Arc(TM) A770 Graphics`` → ``intel arc a770 graphics``。
+    WMI 给的名字普遍带 ``(R)`` / ``(TM)``，不归一化会让关键词匹配全部失效
+    （0.9.3 跨机器审查发现）。
+    """
+    if not text:
+        return ""
+    lowered = str(text).lower()
+    for mark in ("(r)", "(tm)", "®", "™"):
+        lowered = lowered.replace(mark, "")
+    return re.sub(r"\s+", " ", lowered).strip()
+
+
+#: 核显关键词（都不含型号数字，避免把独显吞掉）
+_IGPU_KEYWORDS = (
+    "uhd graphics", "iris", "hd graphics", "arc graphics",
+    "radeon graphics", "vega",
+)
+#: 独显关键词
+_DGPU_KEYWORDS = (
+    "geforce", "quadro", "tesla", "rtx", "gtx", "firepro",
+    "radeon rx", "radeon pro", "radeon hd",
+)
+#: 独显型号：Arc A/B + 三位数字、Radeon RX/R7/R9/Pro/HD
+_DGPU_MODEL_RE = re.compile(r"(?:arc\s*[ab]\d{3}|radeon\s*(?:rx|r\d|pro|hd)\b)")
+
+
 @register_collector
 class GPUCollector(BaseCollector):
     name = "gpu"
@@ -244,38 +275,36 @@ class GPUCollector(BaseCollector):
         return name or "未知显卡", vendor
 
     def _classify_gpu(self, name: str, adapter_compat: str, pnp_id: str | None) -> str:
-        """判断是独显还是核显"""
-        name_lower = name.lower()
-        compat_lower = adapter_compat.lower()
+        """判断是独显还是核显（先归一化名字，再按关键词判）。
 
-        # Intel 核显关键词
-        intel_igpu_keywords = ["uhd graphics", "iris", "hd graphics", "arc a3"]
-        for kw in intel_igpu_keywords:
+        **归一化是必须的**：WMI 给的名字普遍带商标标记（``Intel(R) Arc(TM) A770
+        Graphics`` / ``AMD Radeon(TM) RX 7900 XTX``），旧实现直接拿原串做子串匹配，
+        于是 Arc A750/A770 因 ``(TM)`` 匹配不上 ``"arc a7"`` → 「未知」，
+        而不带标记的 ``Intel Arc A380`` 又会命中 ``"arc a3"`` → 独显被误判成核显。
+
+        判定顺序：核显关键词 → 独显关键词 → 独显型号正则 → NVIDIA 厂商 → 未知。
+        """
+        name_lower = _normalize_gpu_name(name)
+        compat_lower = _normalize_gpu_name(adapter_compat)
+        pnp_lower = (pnp_id or "").lower()
+
+        # 1) 明确的核显名（都不带型号数字）
+        for kw in _IGPU_KEYWORDS:
             if kw in name_lower:
                 return "核显"
 
-        # AMD 核显关键词（兼容字段可能是缩写或公司全称）
-        amd_igpu_keywords = ["radeon graphics", "vega"]
-        is_amd_vendor = (
-            "amd" in compat_lower
-            or "ati" in compat_lower
-            or "advanced micro devices" in compat_lower
-        )
-        if is_amd_vendor:
-            for kw in amd_igpu_keywords:
-                if kw in name_lower and "rx" not in name_lower:
-                    return "核显"
-
-        # 名称含 Radeon 但厂商信息缺失：默认按独显处理（核显名称通常带 Graphics 后缀）
-        if "nvidia" in compat_lower:
-            return "独显"
-
-        # 默认：如果有 "GeForce" / "Radeon RX" / "Arc" 等则为独显
-        discrete_keywords = ["geforce", "radeon rx", "quadro", "tesla", "rtx", "gtx", "arc a7"]
-        for kw in discrete_keywords:
+        # 2) 明确的独显名
+        for kw in _DGPU_KEYWORDS:
             if kw in name_lower:
                 return "独显"
+        if _DGPU_MODEL_RE.search(name_lower):
+            return "独显"
 
+        # 3) 厂商兜底：NVIDIA 只有独显
+        if "nvidia" in compat_lower or "ven_10de" in pnp_lower:
+            return "独显"
+
+        # 4) 认不出来就说未知，不猜
         return "未知"
 
     def _enrich_from_lhm(self, gpu_list: list[dict]) -> bool:

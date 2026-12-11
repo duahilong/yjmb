@@ -13,9 +13,11 @@ gui/live_cpu.py - 总览页 CPU 卡片的实时采样线程
 
 线程约束：
 - LHM 的 ``Computer`` 只能在**一个**线程里用，整个生命周期都在本线程内。
-- 采集批次（``core.manager._lhm_batch``）会另开一个 Computer，所以
-  **开始采集前必须先 ``stop_live_cpu()``**，采集结束后再启动，避免两个
-  Computer 同时持有驱动句柄。
+- 两个**都开传感器**的 Computer 不能同时持有驱动句柄。启动时的首轮静态采集
+  走 ``lhm_sensors=False``（只读 SMBIOS），所以可以与本线程共存；
+  **手动刷新**才会先 ``stop_live_cpu()`` 再带传感器采集。
+- 启停是**非阻塞**的：``stop_live_cpu()`` 只发中断请求，线程真正结束后由
+  :func:`pump` 按需重新拉起；只有进程退出才 ``stop_live_cpu(wait_ms=...)``。
 """
 from __future__ import annotations
 
@@ -33,6 +35,47 @@ DEFAULT_SENSOR_EVERY = 3        # 每 N 次采样刷新一次温度/风扇
 #: 传感器读数的新鲜度上限（秒）。超过就做一次真正的硬件刷新（Accept）；
 #: 否则只读取缓存值（实测 2.4ms/帧 vs 62~81ms/帧）。
 SENSOR_MAX_AGE_S = 1.0
+#: 传感器连续这么多帧读不到就清零（避免掉线后继续显示旧值）。
+#: 留 1 帧宽限是因为补开 memory 组 / Accept 失败会偶发一帧 None。
+STALE_SENSOR_FRAMES = 2
+
+#: CPU 温度/功耗优先认的名字；命名不同的平台走下面的兜底
+_CPU_PREFERRED = ("CPU Package",)
+_CPU_FALLBACK_NAMES = (
+    "Core (Tctl/Tdie)", "Core (Tctl)", "CPU Total", "Package", "Package Power",
+    "Core Power (SMU)",
+)
+#: 名字里带这些词的是阈值/上限，不是读数
+_NOT_A_READING = ("warning", "critical", "threshold", "limit")
+
+
+def _cpu_sensor(snapshot, sensor_type: str):
+    """取 CPU 的温度/功耗读数，返回 ``(值, 命中的传感器名)``。
+
+    **不能只认 ``CPU Package``**：LHM 在别的平台上叫法不同（AMD 常见
+    ``Core (Tctl/Tdie)``，功耗常见 ``Package Power``）。旧实现是全等匹配，
+    名字对不上就永久空白，还会把原因误导成「缺驱动」（0.9.3 跨机器审查发现）。
+    """
+    try:
+        sensors = list(snapshot.sensors("cpu", sensor_type))
+    except Exception:  # pragma: no cover - 快照结构异常
+        return None, None
+    valued: list[tuple[str, object]] = []
+    for sensor in sensors:
+        if sensor.get("value") is None:
+            continue
+        name = (sensor.get("name") or "").strip()
+        if any(word in name.lower() for word in _NOT_A_READING):
+            continue
+        valued.append((name, sensor.get("value")))
+    for wanted in _CPU_PREFERRED + _CPU_FALLBACK_NAMES:
+        for name, value in valued:
+            if name == wanted:
+                return value, name
+    if valued:
+        name, value = valued[0]
+        return value, name
+    return None, None
 #: 存储的刷新间隔（秒）。Accept 是几类里最贵的（机械盘实测 144.7ms），
 #: 所以单独放慢：超过这个年龄才真正 Accept 一次，其余帧只读缓存值。
 STORAGE_MAX_AGE_S = 6.0
@@ -71,17 +114,25 @@ class LiveCpuWorker(QThread):
             import psutil
         except Exception:
             logger.debug("psutil 不可用，实时 CPU 采样取消")
+            # 必须告诉界面：否则四张卡永远停在「正在读取传感器…」，
+            # 用户分不清「还在读」和「根本读不到」（0.9.3 跨机器审查发现）。
+            self.sensor_error.emit("实时采样不可用：缺少 psutil")
             return
 
-        psutil.cpu_percent(interval=None)  # 预热，建立采样基线
-        psutil.virtual_memory()           # 同上
+        # 首帧用一次 0.2s 的阻塞采样拿**真实**占用率；之后走 interval=None
+        # （相对上次调用的增量）。旧实现首帧发硬编码的 0.0，属于静默伪造。
+        try:
+            first_load = psutil.cpu_percent(interval=0.2)
+            first_mem = psutil.virtual_memory().percent
+        except Exception:  # pragma: no cover - psutil 异常
+            first_load, first_mem = None, None
 
         # 先发一次只有 psutil 的采样：内存组打开要 3 秒（DIMM SPD 走 SMBus），
         # 不能让曲线在打开期间一片空白。
         self.sample.emit({
-            "load": 0.0, "temp": None, "fan": None, "fan_name": None,
+            "load": first_load, "temp": None, "fan": None, "fan_name": None,
             "fan_confidence": None, "fans": None, "power": None,
-            "memory_load": None, "memory_temps": None, "dimm_count": None,
+            "memory_load": first_mem, "memory_temps": None, "dimm_count": None,
             "mem_spd_sampled": None, "mem_temp_expected": None, "is_admin": None,
             "board_rows": None, "sensor_degraded": None, "sensor_hint": None,
             "sensors_ready": False,
@@ -93,8 +144,9 @@ class LiveCpuWorker(QThread):
             self._open_sensors()
 
         tick = 0
-        cached = {"temp": None, "fan": None, "fan_name": None,
+        cached = {"temp": None, "temp_source": None, "fan": None, "fan_name": None,
                   "fan_confidence": None, "fans": None, "power": None,
+                  "power_source": None,
                   "board_rows": None, "memory_temps": None, "dimm_count": None,
                   "mem_spd_sampled": None, "mem_temp_expected": None,
                   "is_admin": None, "sensor_degraded": None, "sensor_hint": None,
@@ -102,6 +154,8 @@ class LiveCpuWorker(QThread):
                   "gpu_fan": None, "gpu_vram_pct": None,
                   "gpu_discrete": None, "gpu_load_source": None,
                   "storage_disks": None}
+        # 每个键连续读不到的帧数；超过 STALE_SENSOR_FRAMES 就把缓存清成 None
+        missing: dict[str, int] = {}
         while not self.isInterruptionRequested():
             load = None
             memory_load = None
@@ -118,10 +172,24 @@ class LiveCpuWorker(QThread):
                 self._open_sensors()
 
             if tick % self._sensor_every == 0 and self._session is not None:
-                fresh = self._read_sensors() or {}
-                for key in cached:
-                    if fresh.get(key) is not None:
-                        cached[key] = fresh[key]
+                fresh = self._read_sensors()
+                if fresh is None:
+                    # 会话不可用 / 读取失败：传感器数据**全部作废**。
+                    # 旧实现只在有值时覆盖，掉线后会继续显示几分钟前的旧值，
+                    # 看起来仍是实时数据（0.9.3 跨机器审查发现）。
+                    for key in cached:
+                        cached[key] = None
+                        missing[key] = 0
+                else:
+                    for key in cached:
+                        value = fresh.get(key)
+                        if value is None:
+                            missing[key] = missing.get(key, 0) + 1
+                            if missing[key] >= STALE_SENSOR_FRAMES:
+                                cached[key] = None
+                        else:
+                            missing[key] = 0
+                            cached[key] = value
                 # 首帧温度出来之后再补开 memory 组（DIMM SPD 要 4.6s），
                 # 避免它把首帧 CPU 温度拖慢；补开期间这一帧会卡几秒，曲线照常。
                 if self._memory_pending and fresh.get("temp") is not None:
@@ -130,12 +198,14 @@ class LiveCpuWorker(QThread):
             payload = {
                 "load": load,
                 "temp": cached.get("temp"),
+                "temp_source": cached.get("temp_source"),
                 "fan": cached.get("fan"),
                 "fan_name": cached.get("fan_name"),
                 "fan_confidence": cached.get("fan_confidence"),
                 "fans": cached.get("fans"),
                 "board_rows": cached.get("board_rows"),
                 "power": cached.get("power"),
+                "power_source": cached.get("power_source"),
                 "memory_load": memory_load,
                 "memory_temps": cached.get("memory_temps"),
                 "dimm_count": cached.get("dimm_count"),
@@ -167,15 +237,20 @@ class LiveCpuWorker(QThread):
 
         self._close_sensors()
 
-    def stop(self) -> None:
-        """请求停止并等待线程收尾（含关闭 LHM 会话）。
+    def stop(self, wait_ms: int = 0) -> None:
+        """请求停止；**默认不阻塞**（0.9.3 审查后改）。
 
-        等待上限给到 8 秒：线程可能正卡在补开 memory 组（Open 约 4.6s）里，
-        3 秒等不到它结束，下一次 ``start()`` 就会被 Qt 静默忽略。
+        线程可能正卡在补开 memory 组（Open 约 4.6s）里，在 GUI 线程里
+        ``wait()`` 会让界面冻结几秒。改为只发中断请求：
+        - 线程还没结束 → 会话由 ``run()`` 末尾自己关，这里**不能**碰；
+        - 线程已经结束（或 ``wait_ms>0`` 等到了）→ 这里负责关会话。
+        需要「停完立刻再起」时由 :func:`pump` 在线程真正结束后拉起来。
         """
         self.requestInterruption()
+        if self.isRunning() and wait_ms > 0:
+            self.wait(wait_ms)
         if self.isRunning():
-            self.wait(8000)
+            return
         self._close_sensors()
 
     # ------------------------------------------------------------ 传感器
@@ -392,8 +467,8 @@ class LiveCpuWorker(QThread):
             decision = self._picker.decide()
             board_rows = fan_pick.fan_rows(fans) + fan_pick.temperature_rows(snapshot)
 
-        temp = snapshot.first_value("cpu", "Temperature", "CPU Package")
-        power = snapshot.first_value("cpu", "Power", "CPU Package")
+        temp, temp_source = _cpu_sensor(snapshot, "Temperature")
+        power, power_source = _cpu_sensor(snapshot, "Power")
         hint = self._sensor_hint()
         if temp is None and decision.get("rpm") is None and power is not None:
             # 只有功耗、没有温度与风扇：典型是「没装 PawnIO 驱动」或
@@ -403,17 +478,27 @@ class LiveCpuWorker(QThread):
         else:
             self._sensor_degraded = False
 
+        # 只有「确认是 CPU 风扇」时才上报转速。only_one 档（只有一路在转）
+        # 可能是机箱风扇或水泵，写进 CPU 卡片就是假值 —— 只留在主板列表里。
+        fan_rpm = decision.get("rpm")
+        fan_name = decision.get("name")
+        if decision.get("confidence") == fan_pick.CONFIDENCE_ONLY_ONE:
+            fan_rpm = None
+            fan_name = None
+
         return {
             "temp": temp,
+            # 命中的传感器名：不是 ``CPU Package`` 时界面要如实标注来源
+            "temp_source": temp_source,
             "sensor_degraded": getattr(self, "_sensor_degraded", False),
             "sensor_hint": hint,
-            # 只有判定出"哪一路是 CPU 风扇"时才上报转速，否则保持 None
-            "fan": decision.get("rpm"),
-            "fan_name": decision.get("name"),
+            "fan": fan_rpm,
+            "fan_name": fan_name,
             "fan_confidence": decision.get("confidence"),
             "fans": fans,
             "board_rows": board_rows,
             "power": power,
+            "power_source": power_source,
             # 有几根报几根；一根都没有就是空列表
             "memory_temps": memory_info.extract_dimm_temps(snapshot),
             # SPD 里认识的 DIMM 条数：用来区分「没权限读」和「这内存没温度传感器」
@@ -462,6 +547,10 @@ _worker: LiveCpuWorker | None = None
 #: 占用率曲线照常有，只是温度/风扇等采集结束后再补。
 _SENSORS_ALLOWED = True
 
+#: 调用方「希望采样线程在跑」。stop 只发中断请求、不阻塞，线程真正结束后
+#: 由 :func:`pump` 按这个标志决定要不要把它重新拉起来。
+_want_running = False
+
 
 def set_sensors_allowed(allowed: bool) -> None:
     """开/关「允许打开 LHM 传感器」的闸门（线程本身不受影响）。"""
@@ -491,33 +580,51 @@ def worker() -> LiveCpuWorker:
 
 def start_live_cpu(interval_ms: int = DEFAULT_INTERVAL_MS,
                    sensor_every: int = DEFAULT_SENSOR_EVERY) -> LiveCpuWorker:
-    """启动采样线程（已运行则直接返回）。
+    """启动采样线程（**不阻塞**）。
 
     上一轮若已被要求停止但还没收尾（例如正卡在补开 memory 组的 4.6s 里），
-    必须**等它真正结束**再 start —— QThread 运行中再调 ``start()`` 会被静默
-    忽略，结果就是刷新之后卡片再也没数据（0.9.3 修的 bug）。
+    QThread 运行中再调 ``start()`` 会被静默忽略 —— 所以这里只记下
+    「想要它跑」，等线程真正结束后由 :func:`pump` 拉起来。
     """
+    global _want_running
+    _want_running = True
     instance = worker()
     instance._interval_ms = max(250, int(interval_ms))
     instance._sensor_every = max(1, int(sensor_every))
     if instance.isRunning():
         if instance.isInterruptionRequested():
-            instance.wait(8000)
-        if instance.isRunning():
-            logger.warning("采样线程仍在运行，本次不重启")
-            return instance
+            logger.info("采样线程收尾中，延后启动（由 pump 接手）")
+        return instance
     instance._sensor_open_attempts = 0
     instance.start()
     return instance
 
 
-def stop_live_cpu() -> None:
-    """停止采样并释放 LHM 会话（对象保留，供下次复用）。"""
+def stop_live_cpu(wait_ms: int = 0) -> None:
+    """请求停止采样（**默认不阻塞**），对象保留供下次复用。
+
+    ``wait_ms>0`` 只在退出流程用：进程结束前必须等线程收尾，否则会崩。
+    """
+    global _want_running
+    _want_running = False
     instance = _worker
-    if instance is not None and instance.isRunning():
-        instance.stop()
-    elif instance is not None:
+    if instance is None:
+        return
+    if instance.isRunning():
+        instance.stop(wait_ms)
+    else:
         instance._close_sensors()
+
+
+def pump() -> None:
+    """GUI 线程定时调用：把「想运行但还在收尾」的线程拉起来（不阻塞）。"""
+    instance = _worker
+    if instance is None or not _want_running:
+        return
+    if instance.isRunning():
+        return
+    instance._sensor_open_attempts = 0
+    instance.start()
 
 
 def is_running() -> bool:

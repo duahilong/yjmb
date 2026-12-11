@@ -64,6 +64,18 @@ class MainWindow(QMainWindow):
         startup_trace.mark("WINDOW", "appearance 应用完成")
         self._apply_default_geometry()
         startup_trace.mark("WINDOW", "窗口几何完成")
+        # 采样线程的异步重启：stop 不再阻塞 GUI，等它真正结束后由 pump 拉起来
+        from PySide6.QtCore import QTimer
+
+        self._live_pump = QTimer(self)
+        self._live_pump.setInterval(300)
+        self._live_pump.timeout.connect(self._pump_live)
+        self._live_pump.start()
+
+        self._status_hide = QTimer(self)
+        self._status_hide.setSingleShot(True)
+        self._status_hide.timeout.connect(self.statusBar().hide)
+
         # 先把实时采样拉起来（含 LHM 传感器），再排静态采集
         self._sync_live_cpu(self._current_category == "overview")
         if auto_collect:
@@ -115,6 +127,12 @@ class MainWindow(QMainWindow):
         self.navigate("overview")
 
     def _build_pages(self) -> None:
+        # 旧页面马上要被 deleteLater：先把实时信号从它身上摘掉，
+        # 否则采样线程会继续往一个已删除的 C++ 对象上发信号。
+        old_overview = getattr(self, "overview", None)
+        if old_overview is not None:
+            self._disconnect_live(old_overview)
+
         # Clear old pages when theme/density changes require a rebuild.
         while self.stack.count():
             widget = self.stack.widget(0)
@@ -155,6 +173,12 @@ class MainWindow(QMainWindow):
         if self._result is not None:
             self.overview.set_result(self._result)
             self.detail.set_result(self._result)
+        # 页面是新建的：实时信号必须重连到新页面，并把旧页的读数/曲线接过来，
+        # 否则保存一次设置后四张实时卡就永久停在占位（0.9.3 审查发现的缺陷）。
+        self._live_connected = False
+        self._connect_live()
+        if old_overview is not None:
+            self.overview.adopt_live_state(old_overview)
         self.navigate(self._current_category, force=True)
 
     # ------------------------------------------------------------ appearance
@@ -282,6 +306,10 @@ class MainWindow(QMainWindow):
             if self.stack.currentWidget() is not self.overview:
                 self.navigate("overview")
             self.overview.set_search(text)
+        else:
+            # 清空搜索框（点 × 或按 Esc）必须解除过滤，否则总览还停在
+            # 「未找到匹配内容」，看起来像数据丢了。
+            self.overview.set_search("")
 
     # ------------------------------------------------------------ collection
 
@@ -370,6 +398,50 @@ class MainWindow(QMainWindow):
             logger.warning("实时采样线程未在运行，补启动一次")
             self._sync_live_cpu(True)
 
+    def _connect_live(self) -> None:
+        """把采样线程的信号连到**当前**总览页（页面重建后必须重连）。"""
+        if self._live_connected:
+            return
+        from gui import live_cpu
+
+        instance = live_cpu.worker()
+        instance.sample.connect(self.overview._on_live_cpu)
+        instance.sensor_error.connect(self.overview._on_live_cpu_error)
+        self._live_connected = True
+
+    def _disconnect_live(self, page) -> None:
+        """把信号从即将被删除的页面上摘掉（重复断开不算错）。"""
+        import warnings
+
+        from gui import live_cpu
+
+        instance = live_cpu.worker()
+        for signal, slot in ((instance.sample, page._on_live_cpu),
+                             (instance.sensor_error, page._on_live_cpu_error)):
+            try:
+                # 没连过时 PySide 只发 RuntimeWarning（不抛异常），屏蔽掉别刷日志
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _pump_live(self) -> None:
+        """定时把「想运行但还在收尾」的采样线程拉起来（不阻塞 GUI）。"""
+        if self._closing:
+            return
+        from gui import live_cpu
+
+        live_cpu.pump()
+
+    def _flash_status(self, text: str, msec: int = 3000) -> None:
+        """状态栏平时隐藏（不占布局）；有反馈时临时显示，几秒后自动收起。"""
+        bar = self.statusBar()
+        bar.show()
+        bar.showMessage(text, msec)
+        if getattr(self, "_status_hide", None) is not None:
+            self._status_hide.start(msec + 500)
+
     def _sync_live_cpu(self, should_run: bool, keep_psutil: bool = False) -> None:
         """按需启停实时 CPU 采样线程（幂等）。
 
@@ -378,13 +450,10 @@ class MainWindow(QMainWindow):
         """
         from gui import live_cpu
 
+        if self._closing:
+            return  # 关窗中：不要再把采样线程拉起来
         if should_run:
-            instance = live_cpu.worker()
-            if not self._live_connected:
-                # 信号只连一次；worker 实例长期复用，起停不重建
-                instance.sample.connect(self.overview._on_live_cpu)
-                instance.sensor_error.connect(self.overview._on_live_cpu_error)
-                self._live_connected = True
+            self._connect_live()
             live_cpu.set_sensors_allowed(not self._defer_sensors)
             live_cpu.start_live_cpu()
         elif keep_psutil and not live_cpu.has_open_session():
@@ -430,7 +499,7 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             QMessageBox.critical(self, "导出失败", str(exc))
             return
-        self.statusBar().showMessage(f"已导出 {os.path.basename(path)}", 4000)
+        self._flash_status(f"已导出 {os.path.basename(path)}", 4000)
 
     @staticmethod
     def _sensor_diagnostics() -> dict:
@@ -454,7 +523,7 @@ class MainWindow(QMainWindow):
             lines.append(f"{CATEGORY_LABELS.get(category, category)}: {self._category_summary(category, data)}")
         lines.append(f"采集耗时 {self._result.elapsed_seconds:.2f}s · 错误 {len(self._result.errors)} · 警告 {len(self._result.warnings)}")
         QApplication.clipboard().setText("\n".join(lines))
-        self.statusBar().showMessage("摘要已复制", 2500)
+        self._flash_status("摘要已复制", 2500)
 
     @staticmethod
     def _category_summary(category: str, data: dict) -> str:
@@ -529,10 +598,14 @@ class MainWindow(QMainWindow):
         # 先停实时采样，释放它持有的 LHM 会话
         from gui import live_cpu
 
-        # 关窗后不能再让延时回调（_ensure_live_running）把线程拉起来
+        # 关窗后不能再让延时回调（_ensure_live_running / _pump_live）把线程拉起来
         self._closing = True
+        if getattr(self, "_live_pump", None) is not None:
+            self._live_pump.stop()
         live_cpu.set_sensors_allowed(False)
-        live_cpu.stop_live_cpu()
+        # 只有退出时才阻塞等线程收尾（否则进程退出时线程还在跑会崩）；
+        # 切页/刷新走非阻塞路径。
+        live_cpu.stop_live_cpu(wait_ms=3000)
 
         worker = self._worker
         if worker is not None and worker.isRunning():
@@ -540,7 +613,7 @@ class MainWindow(QMainWindow):
             if not worker.wait(1500):
                 event.ignore()
                 self._close_after_worker = True
-                self.statusBar().showMessage("正在等待当前采集结束，随后自动关闭…", 10000)
+                self._flash_status("正在等待当前采集结束，随后自动关闭…", 10000)
                 return
         self._finish_worker()
         super().closeEvent(event)

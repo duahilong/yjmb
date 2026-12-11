@@ -1,5 +1,85 @@
 # Changelog
 
+## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
+
+### Fixed（跨机器通用性 · Top 1：不显示假数据、不永久占位）
+
+- **传感器掉线后卡片继续显示旧值**（唯一会主动显示假数据的问题）：采样线程的
+  缓存原来「只在有值时覆盖」，驱动被停 / 外接盘拔出 / 节点报错后会一直显示几分钟前
+  的温度与转速。现在：读取失败立即把传感器项清成 `None`；单帧读不到连续
+  `STALE_SENSOR_FRAMES=2` 帧也清零；界面侧改成「键存在就赋值（含 None）」。
+- **卡片永久停在「正在读取传感器…」**：显卡/存储在「已开传感器但本帧没有该硬件」时
+  改为明确文案 `未检测到显卡` / `未检测到存储传感器`；采样线程报过错误（缺 psutil /
+  传感器起不来）时，占位直接显示原因。
+- **`psutil` 缺失时静默退出**：线程原来直接 `return` 不发任何信号，四张卡永远停在
+  占位。现在发 `sensor_error`（`实时采样不可用：缺少 psutil`）。
+- **首帧 CPU 占用是硬编码的 `0.0`**：改为一次 0.2s 的真实采样。
+
+### Fixed（跨机器通用性 · Top 2：去掉厂商与命名假设）
+
+- **CPU 温度/功耗只认死名字 `CPU Package`**：改为优先 `CPU Package`，否则在 cpu 类别
+  下按 `Core (Tctl/Tdie)` / `Package Power` 等已知名、再退到第一个非阈值读数取值，
+  并把命中的传感器名带进 payload；界面在不是 `CPU Package` 时如实标注来源
+  （如 `61 °C（Core (Tctl/Tdie)）`）。阈值类（Warning/Critical/Limit）一律过滤。
+- **AMD 芯片组被贴成 Intel**：新增 `utils/chipset.py`，只认已知型号表、按厂商给出
+  结论，扫不到就返回「未知」——不再把 `B450` / `X370` / `X870` 输出成 `Intel B450`。
+  `collectors/motherboard.py` 与 `gui/pages/detail.py` 共用同一套规则。
+- **显卡分类关键词没做归一化**：`Intel(R) Arc(TM) A770` / `AMD Radeon(TM) RX 7900 XTX`
+  因 `(TM)` 匹配不上 → 「未知」，而不带标记的 `Intel Arc A380` 会被误判成核显。
+  现在先去掉商标标记再匹配，并区分「Arc + 型号数字 = 独显」「Arc Graphics = 核显」。
+- **GPU 选卡只看传感器存在、不看有没有值**：改成「有值才加分」，选中的卡整块读不到时
+  退到下一块能读到的卡（原来会把可读的核显丢掉、显示「传感器不可读」）。
+- **存储选盘用双向子串，两块同型号盘会误配**：改为「归一化完全相等 → 互相包含 →
+  用总容量二次确认（±5%）→ 仍多个则标 `ambiguous`」，并在返回值里给
+  `matched` / `ambiguous`；界面据此标注 `非系统盘` / `同型号第 1 块`，
+  不再让用户把别的盘当成系统盘。
+- **风扇 `only_one` 档可能把机箱风扇/水泵当成 CPU 风扇**：只有一路在转时不再写进
+  CPU 卡片（仍列在主板传感器列表里）。
+
+### Added
+
+- `tests/test_portability_fixes.py`（24 项）：芯片组厂商安全、显卡归一化分类、
+  GPU 可读性回退、存储选盘四种情形、CPU 传感器兜底与阈值过滤、掉线清零、
+  卡片三态文案、非系统盘标注。
+
+测试：**425 passed / 4 skipped**。
+
+### Fixed
+
+- **保存设置后四张实时卡永久失效**（审查发现）：`_build_pages()` 重建页面时
+  `deleteLater()` 旧 `OverviewPage`，而实时信号只在首次连接并被 `_live_connected`
+  守卫，重建后不重连 → 采样线程继续往已删除的页面发信号，新页面永远停在占位。
+  现在重建时先断开旧页信号、重连到新页，并用 `OverviewPage.adopt_live_state()`
+  接管旧页的读数与曲线（曲线不再清零）。
+- **搜索框清空后过滤不解除**：`_on_search()` 缺 `else` 分支，点 × 或按 Esc 清空后
+  总览仍停在「未找到匹配内容」，看起来像数据丢了。
+- **切页 / 刷新 / 关窗在 GUI 线程同步等采样线程**：`stop_live_cpu()` 原来
+  `wait(8000)`，界面会冻结（线程卡在补开 memory 组时可达数秒）。现在 stop 只发
+  中断请求、不阻塞；「想运行但还在收尾」由 `live_cpu.pump()`（GUI 线程 300ms 定时）
+  在线程真正结束后拉起；只有进程退出才 `stop_live_cpu(wait_ms=3000)`。
+  实测切页耗时 3ms → 2ms（不再随线程状态波动）。
+- **`_sync_live_cpu` 不检查 `_closing`**：关窗期间采集结束会把采样线程重新拉起来，
+  退出时多阻塞一次。
+- **导出 / 复制 / 关窗提示看不见**：状态栏被 `statusBar().hide()` 隐藏，但三处
+  反馈仍用 `showMessage`。改为 `_flash_status()`：需要时临时显示状态栏、几秒后自动收起。
+
+### Changed
+
+- 文档与代码口径对齐：README（8 大类 / 8 个采集模块 / 388 用例 / 去掉 `monitor`）、
+  仓库根 `config.yaml` 残留的 `monitor: true`、`docs/overview-live-cards.md`
+  卡片表、`docs/需求文档.md` 与 `docs/后端优化计划.md` 的「GUI 固定顺序采集」
+  （现在尊重 `collect.parallel`，默认并行）、`docs/设计文档.md` §9.5/§9.6 标注为
+  历史方案、CHANGELOG 里与新行为矛盾的旧 Performance 段、`config/default.yaml`
+  与 `gui/live_cpu.py` 的过期注释、`utils/lhm/storage_live.py` 的模块说明。
+
+### Added
+
+- `tests/test_startup_fixes.py`（14 项）：重建重连与状态接管、搜索清空、非阻塞启停与
+  `pump`、首轮采集 `lhm_sensors=False`、重开逐级降级、显示器移除护栏（注册表 / 配置 /
+  CLI 帮助）、存储静态兜底与双曲线等长。
+
+测试：**401 passed / 4 skipped**。
+
 ## [0.9.3] - 2026-12-11
 
 ### Removed
@@ -112,10 +192,10 @@
   - **没有独显时退而求其次显示核显**：核显没有 `GPU Core` 负载，占用取
     `Load` / `D3D 3D`，并在结果里标 `load_source="d3d"` —— 界面右上角会写
     「3D 负载」，**不把它冒充成整卡占用率**；核显没有风扇/显存百分比就不显示。
-    连 D3D 都没有时卡片退回静态的「显存容量 + 名称」。
+    连 D3D 都没有时卡片停在占位（`—` / 「正在读取传感器…」），不显示静态的显存容量。
   - 采样线程的会话组与 `LIVE_CATEGORIES` 加上 `gpu`（代价：Accept 帧多约 90ms，
     每 3 秒一次）。
-  - 新增 `tests/test_gpu_live.py`（10 项）。
+  - 新增 `tests/test_gpu_live.py`（12 项）。
 - `fan_pick` 新增一档判据：固件自己把那一路叫 `CPU Fan` / 含 `CPU` 时直接采纳
   （`confidence="name"`），排在配置覆盖之后、波动判定之前；两路都带 `CPU`
   则不采纳，交给后面的判据。
@@ -128,11 +208,8 @@
 
 ### Performance
 
-- **卡片数字不再等整轮采集**：启动时实时采样线程立刻跑起来（只 psutil），
-  处理器/内存卡的占用率与曲线在窗口出现后几百毫秒内就有数据；LHM 传感器
-  挂在「闸门」后面（`live_cpu.set_sensors_allowed()`），等采集批次结束再开，
-  避免两个 Computer 同时持有 PawnIO 句柄。采集期间线程不停、只关闸门。
-  实测（离屏）：t=0.5s 处理器卡已有 `0%`，采集结束后闸门放开、会话建立。
+- 传感器提速的完整说明见本条目开头的 **Performance** 一节（启动立刻开传感器，
+  首轮静态采集用 `lhm_sensors=False`）。此处不再重复旧行为。
 
 ## [0.9.2] - 2026-12-11
 

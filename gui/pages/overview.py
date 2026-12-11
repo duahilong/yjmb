@@ -324,6 +324,8 @@ class OverviewPage(QWidget):
         self._cpu_history: deque = deque(maxlen=60)
         self._live_load: float | None = None
         self._live_temp: float | None = None
+        # 温度读数命中的传感器名（不是 ``CPU Package`` 时界面要如实标注）
+        self._live_temp_source: str | None = None
         self._live_fan: float | None = None
         self._live_power: float | None = None
         self._live_sensor_error: str = ""
@@ -373,6 +375,8 @@ class OverviewPage(QWidget):
         self._live_disk_write: float | None = None
         # 显示的是不是 C: 所在的那块盘（False = 退到了别的盘，界面要写明）
         self._live_disk_is_system: bool | None = None
+        # 同型号多块盘、只能按顺序挑第一块时为 True（界面要说明）
+        self._live_disk_ambiguous: bool = False
         self._pending: list[str] = []
         self._query = ""
         self._closed = False
@@ -386,6 +390,44 @@ class OverviewPage(QWidget):
     def live_board_rows(self) -> list[tuple[str, str]]:
         """主板组的实时传感器行（风扇转速 + SuperIO 温度），给详情页用。"""
         return list(self._live_board_rows)
+
+    #: 页面被重建（保存设置 / 换主题）时要接管的实时读数
+    _LIVE_STATE_FIELDS = (
+        "_live_load", "_live_temp", "_live_temp_source", "_live_fan",
+        "_live_power", "_live_sensor_error",
+        "_live_mem_load", "_live_mem_temps", "_live_dimm_count", "_live_mem_has_dimm",
+        "_live_mem_temp_expected", "_live_is_admin", "_live_sensor_degraded",
+        "_live_sensor_hint", "_live_fans", "_live_board_rows",
+        "_live_gpu_name", "_live_gpu_load", "_live_gpu_temp", "_live_gpu_fan",
+        "_live_gpu_vram", "_live_gpu_load_source", "_live_gpu_discrete",
+        "_live_gpu_seen", "_live_sensors_seen",
+        "_live_disk_name", "_live_disk_used", "_live_disk_temp", "_live_disk_read",
+        "_live_disk_write", "_live_disk_is_system", "_live_disk_ambiguous",
+    )
+    _LIVE_HISTORIES = ("_cpu_history", "_mem_history", "_gpu_history",
+                       "_disk_read_history", "_disk_write_history")
+
+    def adopt_live_state(self, old) -> None:
+        """从被替换掉的旧页面接管实时读数与曲线。
+
+        保存设置会重建页面；不接管的话曲线清零、卡片回到占位，用户会以为
+        实时监控坏了（0.9.3 审查发现的缺陷）。
+        """
+        if old is None or old is self:
+            return
+        for name in self._LIVE_STATE_FIELDS:
+            if hasattr(old, name):
+                setattr(self, name, getattr(old, name))
+        for name in self._LIVE_HISTORIES:
+            source = getattr(old, name, None)
+            target = getattr(self, name, None)
+            if source is not None and target is not None:
+                target.clear()
+                target.extend(source)
+        try:
+            self._render_metrics()
+        except Exception:  # pragma: no cover - 渲染失败不影响接管
+            pass
 
     def set_result(self, result: CollectResult) -> None:
         if result is None:
@@ -727,13 +769,18 @@ class OverviewPage(QWidget):
         self._render_storage_metric()
 
     def _metric_fallback(self, category: str, pending_text: str) -> tuple[str, str]:
-        """实时读数还没到时的占位。
+        """实时读数还没有时的占位。
 
         四张指标卡**只显示传感器读数**，不再先显示静态文本（显存容量、
         磁盘块数之类）再切过去 —— 那样首屏会闪一下没用的信息。
+
+        采样线程报过错误（缺 psutil / 传感器起不来）时直接把原因写出来，
+        不能永远停在「正在读取传感器…」让用户以为还在慢慢读。
         """
         if category in self._pending:
             return "…", pending_text
+        if self._live_sensor_error:
+            return "—", self._live_sensor_error
         return "—", "正在读取传感器…"
 
     def _render_cpu_metric(self) -> None:
@@ -765,7 +812,12 @@ class OverviewPage(QWidget):
         """
         parts = []
         if self._live_temp is not None:
-            parts.append(f"{self._live_temp:.0f} °C")
+            temp_text = f"{self._live_temp:.0f} °C"
+            source = getattr(self, "_live_temp_source", None)
+            if source and source != "CPU Package":
+                # 不是标准命名（如 AMD 的 Core (Tctl/Tdie)）→ 如实标注来源
+                temp_text = f"{temp_text}（{source}）"
+            parts.append(temp_text)
         if self._live_fan is not None:
             parts.append(f"{self._live_fan:.0f} RPM")
         if self._live_power is not None:
@@ -800,22 +852,30 @@ class OverviewPage(QWidget):
         if payload.get("sensors_ready"):
             self._live_sensors_seen = True
 
-        if payload.get("fans") is not None:
-            self._live_fans = payload["fans"]
-        if payload.get("board_rows") is not None:
-            self._live_board_rows = payload["board_rows"]
+        # 传感器字段**键存在就赋值（含 None）**：读不到就清零，
+        # 不能让掉线前的旧温度/转速继续挂在卡片上。
+        if "fans" in payload:
+            self._live_fans = payload.get("fans") or []
+        if "board_rows" in payload:
+            self._live_board_rows = payload.get("board_rows") or []
+        if "temp" in payload:
+            self._live_temp = payload.get("temp")
+        if "temp_source" in payload:
+            self._live_temp_source = payload.get("temp_source")
+        if "fan" in payload:
+            self._live_fan = payload.get("fan")
+        if "power" in payload:
+            self._live_power = payload.get("power")
 
         load = payload.get("load")
         if load is None:
+            card = self._metric_cards.get("cpu")
+            if card is not None:
+                value, subtitle = self._metric_fallback("cpu", "正在等待采样")
+                card.set_data(value, subtitle, history=list(self._cpu_history))
             return
         # LHM 没温度/风扇时它的负载也可能恒为 0，此时上面算的 psutil 负载更可信
         # （payload["load"] 本来就是 psutil 的结果，这里只是确保不被覆盖）
-        if payload.get("temp") is not None:
-            self._live_temp = payload["temp"]
-        if payload.get("fan") is not None:
-            self._live_fan = payload["fan"]
-        if payload.get("power") is not None:
-            self._live_power = payload["power"]
         self._live_load = float(load)
         self._cpu_history.append(self._live_load)
 
@@ -925,25 +985,28 @@ class OverviewPage(QWidget):
 
     def _on_live_memory(self, payload: dict) -> None:
         """从同一条采样里更新内存卡片。"""
-        load = payload.get("memory_load")
-        if load is not None:
-            self._live_mem_load = float(load)
-            self._mem_history.append(self._live_mem_load)
-        temps = payload.get("memory_temps")
-        if temps is not None:
-            self._live_mem_temps = temps
-        dimm_count = payload.get("dimm_count")
-        if dimm_count is not None:
-            self._live_dimm_count = int(dimm_count)
-        sampled = payload.get("mem_spd_sampled")
-        if sampled is not None:
-            self._live_mem_has_dimm = bool(sampled)
-        if payload.get("mem_temp_expected") is not None:
-            self._live_mem_temp_expected = bool(payload["mem_temp_expected"])
-        if payload.get("is_admin") is not None:
+        # 键存在就赋值（**包括 None**）：采样线程掉线时会把传感器项清成
+        # None，界面必须跟着清零，否则会继续显示旧值。键不存在（旧 payload /
+        # 测试桩）就不动。
+        if "memory_load" in payload:
+            load = payload.get("memory_load")
+            self._live_mem_load = float(load) if load is not None else None
+            if self._live_mem_load is not None:
+                self._mem_history.append(self._live_mem_load)
+        if "memory_temps" in payload:
+            self._live_mem_temps = payload.get("memory_temps") or []
+        if "dimm_count" in payload:
+            count = payload.get("dimm_count")
+            self._live_dimm_count = int(count) if count is not None else None
+        if "mem_spd_sampled" in payload:
+            sampled = payload.get("mem_spd_sampled")
+            self._live_mem_has_dimm = bool(sampled) if sampled is not None else None
+        if "mem_temp_expected" in payload:
+            self._live_mem_temp_expected = bool(payload.get("mem_temp_expected"))
+        if "is_admin" in payload and payload.get("is_admin") is not None:
             self._live_is_admin = bool(payload["is_admin"])
-        if payload.get("sensor_degraded") is not None:
-            self._live_sensor_degraded = bool(payload["sensor_degraded"])
+        if "sensor_degraded" in payload:
+            self._live_sensor_degraded = bool(payload.get("sensor_degraded"))
         if payload.get("sensor_hint"):
             self._live_sensor_hint = str(payload["sensor_hint"])
 
@@ -997,37 +1060,46 @@ class OverviewPage(QWidget):
         return "传感器不可读"
 
     def _on_live_gpu(self, payload: dict) -> None:
-        """从同一条采样里更新显卡卡片。"""
-        if payload.get("sensors_ready") is False and payload.get("gpu_name") is None:
-            return  # 采样线程还没开传感器，别动卡片
-        seen = payload.get("gpu_name") is not None
-        if payload.get("gpu_name") is not None:
-            self._live_gpu_name = str(payload["gpu_name"])
-        self._live_gpu_seen = seen
-        if payload.get("gpu_discrete") is not None:
-            self._live_gpu_discrete = bool(payload["gpu_discrete"])
-        if payload.get("gpu_load_source") is not None:
-            self._live_gpu_load_source = str(payload["gpu_load_source"])
+        """从同一条采样里更新显卡卡片（三态：正在读取 / 未检测到 / 有读数）。"""
+        card = self._metric_cards.get("gpu")
+        ready = bool(payload.get("sensors_ready"))
 
+        if "gpu_name" in payload:
+            name = payload.get("gpu_name")
+            self._live_gpu_name = str(name) if name else ""
+            self._live_gpu_seen = name is not None
+        if "gpu_discrete" in payload and payload.get("gpu_discrete") is not None:
+            self._live_gpu_discrete = bool(payload["gpu_discrete"])
+        if "gpu_load_source" in payload:
+            source = payload.get("gpu_load_source")
+            self._live_gpu_load_source = str(source) if source else None
+
+        # 键存在就赋值（含 None）：掉线后不能继续显示旧的温度/显存
         for key, attr in (
             ("gpu_temp", "_live_gpu_temp"),
             ("gpu_fan", "_live_gpu_fan"),
             ("gpu_vram_pct", "_live_gpu_vram"),
+            ("gpu_load", "_live_gpu_load"),
         ):
+            if key not in payload:
+                continue
             value = payload.get(key)
-            if value is not None:
-                setattr(self, attr, float(value))
-
-        load = payload.get("gpu_load")
-        if load is not None:
-            self._live_gpu_load = float(load)
+            setattr(self, attr, float(value) if value is not None else None)
+        if self._live_gpu_load is not None:
             self._gpu_history.append(self._live_gpu_load)
 
-        card = self._metric_cards.get("gpu")
         if card is None:
             return
+
         if self._live_gpu_load is None:
-            return  # 没有占用读数：留给 _render_gpu_metric 的静态回退
+            # 区分「还没开传感器」和「开了但这台机器没有显卡节点」
+            if ready and not self._live_gpu_name:
+                card.set_data("—", "未检测到显卡", history=list(self._gpu_history))
+            else:
+                value, subtitle = self._metric_fallback("gpu", "正在采集显卡")
+                card.set_data(value, subtitle, history=list(self._gpu_history))
+            return
+
         card.set_data(
             f"{self._live_gpu_load:.0f}%",
             self._gpu_live_subtitle(),
@@ -1083,17 +1155,29 @@ class OverviewPage(QWidget):
         return None
 
     def _storage_live_subtitle(self) -> str:
-        """右上角**只放温度**（没有就不显示）；不显示盘符 / 卷标 / 型号。"""
+        """右上角：温度（没有就不显示）；不显示盘符 / 卷标 / 型号。
+
+        但**匹配可信度必须说清**：显示的不是 C: 所在盘时标「非系统盘」，
+        同型号多盘只能按顺序挑时标「同型号第 1 块」——否则用户会把这块盘的
+        读写/温度当成系统盘的（0.9.3 跨机器审查发现）。
+        """
+        parts = []
         if self._live_disk_temp is not None:
-            return f"{self._live_disk_temp:.0f} °C"
+            parts.append(f"{self._live_disk_temp:.0f} °C")
+        if self._live_disk_ambiguous:
+            parts.append("同型号第 1 块")
+        elif self._live_disk_is_system is False:
+            parts.append("非系统盘")
+        if parts:
+            return " · ".join(parts)
         if not self._live_sensors_seen:
             return "正在读取传感器…"
         if self._live_sensor_error:
             return self._live_sensor_error
         return "温度不可读"
 
-    def _system_disk_model(self) -> str:
-        """静态采集里 C: 所在物理盘的型号（找不到返回空串）。"""
+    def _system_disk_info(self) -> tuple[str, float | None]:
+        """静态采集里 C: 所在物理盘的 ``(型号, 容量_GB)``（找不到返回 ``("", None)``）。"""
         try:
             record = self._record("storage")
             for disk in values.items(record, "storage"):
@@ -1104,52 +1188,74 @@ class OverviewPage(QWidget):
                         continue
                     letter = str(part.get("盘符") or "").strip().upper()
                     if letter.startswith("C"):
-                        return str(disk.get("型号") or "").strip()
+                        capacity = disk.get("容量_GB")
+                        try:
+                            capacity = float(capacity) if capacity else None
+                        except (TypeError, ValueError):
+                            capacity = None
+                        return str(disk.get("型号") or "").strip(), capacity
         except Exception:  # pragma: no cover - 静态数据异常不应影响实时卡片
-            return ""
-        return ""
+            return "", None
+        return "", None
+
+    def _system_disk_model(self) -> str:
+        """静态采集里 C: 所在物理盘的型号（找不到返回空串）。"""
+        return self._system_disk_info()[0]
 
     def _on_live_storage(self, payload: dict) -> None:
         """从同一条采样里更新存储卡片（默认显示 C: 所在物理盘）。"""
-        disks = payload.get("storage_disks")
-        if not disks:
+        card = self._metric_cards.get("storage")
+        ready = bool(payload.get("sensors_ready"))
+
+        if "storage_disks" not in payload:
             return
+        disks = payload.get("storage_disks") or []
+        if not disks:
+            # 开了传感器但一块盘都没有（VM / 无 SMART / storage 组没开成）
+            self._live_disk_used = None
+            self._live_disk_temp = None
+            if card is not None and ready:
+                card.set_data("—", "未检测到存储传感器",
+                              history=list(self._disk_read_history),
+                              history2=list(self._disk_write_history))
+            return
+
         from utils.lhm import storage_live
 
-        hint = self._system_disk_model()
-        disk = storage_live.pick_disk(disks, hint)
+        model, capacity = self._system_disk_info()
+        disk = storage_live.pick_disk(disks, model, capacity_hint=capacity)
         if disk is None:
             return
 
-        name = str(disk.get("name") or "")
-        self._live_disk_name = name
-        self._live_disk_is_system = bool(hint) and (
-            hint.lower() in name.lower() or name.lower() in hint.lower()
-        )
-        if disk.get("temp") is not None:
-            self._live_disk_temp = float(disk["temp"])
+        self._live_disk_name = str(disk.get("name") or "")
+        # 匹配可信度由 pick_disk 给出（不再用界面自己那套子串判断）
+        self._live_disk_is_system = bool(disk.get("matched"))
+        self._live_disk_ambiguous = bool(disk.get("ambiguous"))
+
+        temp = disk.get("temp")
+        self._live_disk_temp = float(temp) if temp is not None else None
         read = disk.get("read")
         write = disk.get("write")
-        if read is not None:
-            self._live_disk_read = float(read)
-        if write is not None:
-            self._live_disk_write = float(write)
+        self._live_disk_read = float(read) if read is not None else None
+        self._live_disk_write = float(write) if write is not None else None
         # 两条曲线**必须等长**：只往有值的那条追加会让横坐标错位，
         # 看起来就像另一条"没有数据"。读不到时补 0。
         self._disk_read_history.append(self._live_disk_read or 0.0)
         self._disk_write_history.append(self._live_disk_write or 0.0)
 
         used = disk.get("used_space")
-        if used is not None:
-            self._live_disk_used = float(used)
-        card = self._metric_cards.get("storage")
+        self._live_disk_used = float(used) if used is not None else None
+
         if card is None:
             return
         shown = self._live_disk_used
         if shown is None:
             shown = self._static_disk_used_percent()
         if shown is None:
-            return  # 占用率读不到：保持占位，不显示静态文本
+            value, subtitle = self._metric_fallback("storage", "正在采集存储")
+            card.set_data(value, subtitle, history=list(self._disk_read_history),
+                          history2=list(self._disk_write_history))
+            return
         card.set_data(
             f"{shown:.0f}%",
             self._storage_live_subtitle(),

@@ -127,36 +127,22 @@ class MotherboardCollector(BaseCollector):
 
     @staticmethod
     def _infer_chipset_from_model(board_model: str | None) -> str | None:
-        if not board_model:
-            return None
-        import re
-        upper = str(board_model).upper()
-        for token in ("X870E", "X670E", "B650E", "B650", "X570", "B550", "A520"):
-            if token in upper:
-                return f"AMD {token}"
-        match = re.search(r"(?:Z|B|H|X)\d{3}", upper)
-        if match:
-            return f"Intel {match.group(0)}"
-        return None
+        """从主板型号推断芯片组（厂商安全：扫不到已知型号就返回 None）。
+
+        旧的实现是「AMD 白名单 + 一律贴 Intel 的正则」，会把 B450 / X370 / X870
+        输出成 ``Intel B450`` 这种张冠李戴的结论（0.9.3 跨机器审查发现）。
+        规则统一在 :mod:`utils.chipset`。
+        """
+        from utils import chipset
+
+        return chipset.infer_from_model(board_model)
 
     @staticmethod
     def _normalize_chipset_name(name: str | None) -> str | None:
-        if not name:
-            return None
-        text = str(name).strip()
-        upper = text.upper()
-        import re
-        for token in ("X870E", "X670E", "B650E", "B650", "X570", "B550", "A520"):
-            if token in upper:
-                return f"AMD {token}"
-        match = re.search(r"(?:Z|B|H|X)\d{3}", upper)
-        if match:
-            return f"Intel {match.group(0)}"
-        if "FCH" in upper:
-            return "AMD FCH"
-        if "LPC" in upper or "ESPI" in upper:
-            return "Intel LPC / eSPI"
-        return text
+        """把 pci.ids / WMI 的设备描述归一成「厂商 型号」（规则见 utils.chipset）。"""
+        from utils import chipset
+
+        return chipset.normalize_name(name)
 
     @classmethod
     def _chipset_from_pci_id(cls, is_intel: bool, dev_id: int, fallback: str) -> str:

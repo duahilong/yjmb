@@ -464,22 +464,19 @@ class CategoryDetailPage(QWidget):
 
     @staticmethod
     def _short_chipset(value) -> str:
-        """Concise chipset label for metric cards; full text stays in properties."""
+        """Concise chipset label for metric cards; full text stays in properties.
+
+        厂商判定统一走 :mod:`utils.chipset`（只认已知型号，扫不到就不猜厂商），
+        避免这里和采集层各写一套、把 AMD B450 显示成 Intel B450。
+        """
         if value in (None, ""):
             return values.MISSING
+        from utils import chipset
+
         text = str(value).strip()
-        upper = text.upper()
-        for token in ("X870E", "X670E", "B650E", "B650", "X570", "B550", "A520"):
-            if token in upper:
-                return f"AMD {token}"
-        import re
-        match = re.search(r"(?:Z|B|H|X)\d{3}", upper)
-        if match:
-            return f"Intel {match.group(0)}"
-        if "LPC" in upper or "ESPI" in upper:
-            return "Intel LPC / eSPI"
-        if "FCH" in upper:
-            return "AMD FCH"
+        normalized = chipset.normalize_name(text)
+        if normalized:
+            text = normalized
         return text if len(text) <= 28 else text[:27].rstrip() + "…"
 
     def _device_metrics(self, category: str, device: dict) -> list[dict]:

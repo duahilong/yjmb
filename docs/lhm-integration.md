@@ -6,7 +6,7 @@
 ## 当前状态（2026-12-10，v0.4.0）
 
 **已完成：基础层 + CPU/GPU 字段接入 + 总览实时监控卡（处理器 / 内存）+ 黑框与提权。**
-九类采集的字段结构没有变化；CPU 的 4 个静态字段改由 LHM 提供，其余仍走 WMI。
+八类采集的字段结构没有变化；CPU 的 4 个静态字段改由 LHM 提供，其余仍走 WMI。
 温度/风扇/功耗/DIMM 温度**不进入采集字典**，只在总览实时卡片展示。
 
 - `utils/lhm/loader.py` — 托管 DLL 发现与加载，失败不抛异常；含 clr_loader 黑框补丁
@@ -515,3 +515,29 @@ sensors_session: nodes=3, sensors=162, valued=86
 | `utils/lhm/driver_install.py` | 内嵌安装器：检测 → 哈希校验 → `-install -silent` |
 | `utils/lhm/runtimes/` | net472 托管 DLL（含三个 BCL 补丁包） |
 | `assets/pawnio/` | 官方安装器（原样分发，见该目录 README） |
+
+## 传感器命名兜底与掉线清零（0.9.3 之后）
+
+**命名不能写死**。旧实现用 `snapshot.first_value("cpu", "Temperature", "CPU Package")`
+（全等匹配），名字对不上的平台温度/功耗永久空白，还会把原因误导成「缺驱动」。
+
+现在 `gui/live_cpu.py::_cpu_sensor()` 的取值顺序：
+
+1. `CPU Package`（Intel / 多数平台的标配名）；
+2. 已知的其它命名：`Core (Tctl/Tdie)`、`Core (Tctl)`、`CPU Total`、`Package`、
+   `Package Power`、`Core Power (SMU)`；
+3. cpu 类别下第一个**非阈值**读数（阈值 = 名字里含 `warning` / `critical` /
+   `threshold` / `limit`）。
+
+命中的传感器名会随 payload（`temp_source` / `power_source`）交给界面，
+不是 `CPU Package` 时如实标注来源。
+
+**掉线必须清零**：采样线程的缓存原来「只在有值时覆盖」，传感器一旦掉线
+（驱动被停、外接盘拔出、LHM 某节点 `Accept` 报错）就会一直显示旧值。
+现在读取失败立即把传感器项清成 `None`，单帧读不到连续 `STALE_SENSOR_FRAMES=2` 帧也清零；
+界面侧同步改成「键存在就赋值（含 `None`）」。
+
+**存储选盘**用 `utils/lhm/storage_live.py::pick_disk()`：归一化完全相等 → 互相包含 →
+总容量（`Data` / `Total Space`，±5%）二次确认 → 仍多个则标 `ambiguous`；
+匹配不上时返回 `matched=False`，界面标注「非系统盘」，不冒充系统盘。
+

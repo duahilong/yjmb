@@ -66,10 +66,15 @@ def _find(sensors, sensor_type: str, name: str):
 
 
 def _has(sensors, sensor_type: str, name: str) -> bool:
-    return any(
-        sensor.get("type") == sensor_type and (sensor.get("name") or "").strip() == name
-        for sensor in sensors
-    )
+    """传感器**存在且有值**才算（只看存在会把「节点在但读数全 null」当成独显）。"""
+    for sensor in sensors:
+        if sensor.get("type") != sensor_type:
+            continue
+        if (sensor.get("name") or "").strip() != name:
+            continue
+        if _number(sensor.get("value")) is not None:
+            return True
+    return False
 
 
 def _score(sensors) -> int:
@@ -78,20 +83,24 @@ def _score(sensors) -> int:
         score += _SCORE_OWN_VRAM
     if _has(sensors, "Load", "GPU Core"):
         score += _SCORE_CORE_LOAD
-    if any(sensor.get("type") == "Fan" for sensor in sensors):
+    if any(sensor.get("type") == "Fan" and _number(sensor.get("value")) is not None
+           for sensor in sensors):
         score += _SCORE_FAN
     return score
 
 
+def rank_gpu_nodes(nodes) -> list[dict]:
+    """按「独显优先」给节点排序（分数高的在前；同分保持枚举顺序）。"""
+    scored = [(_score(_sensors_of(node)), index, node)
+              for index, node in enumerate(nodes)]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [node for _, _, node in scored]
+
+
 def pick_gpu_node(nodes) -> dict | None:
     """按「独显优先」挑一块显卡节点；一个节点都没有返回 None。"""
-    best = None
-    best_score = -1
-    for node in nodes:
-        score = _score(_sensors_of(node))
-        if score > best_score:
-            best, best_score = node, score
-    return best
+    ranked = rank_gpu_nodes(nodes)
+    return ranked[0] if ranked else None
 
 
 def extract_gpu_live(snapshot) -> dict | None:
@@ -109,12 +118,26 @@ def extract_gpu_live(snapshot) -> dict | None:
     if not nodes:
         return None
 
-    chosen = pick_gpu_node(nodes)
-    if chosen is None:  # pragma: no cover - nodes 非空时不会发生
+    ranked = rank_gpu_nodes(nodes)
+    if not ranked:  # pragma: no cover - nodes 非空时不会发生
         return None
 
+    # 选中的那块可能「节点在、读数全 null」（驱动被禁 / 无 PawnIO），
+    # 这时退到下一块能读到的卡，而不是把整张卡片判成不可读。
+    fallback = None
+    for candidate in ranked:
+        data = _extract_node(candidate)
+        if fallback is None:
+            fallback = data
+        if any(data.get(key) is not None
+               for key in ("load", "temp", "fan", "vram_pct")):
+            return data
+    return fallback
+
+
+def _extract_node(chosen) -> dict:
     sensors = _sensors_of(chosen)
-    discrete = _has(sensors, "SmallData", "GPU Memory Total")
+    discrete = _has(sensors, "SmallData", "GPU Memory Total")  # 有值才算独显
 
     load = _find(sensors, "Load", "GPU Core")
     load_source = "core" if load is not None else None
