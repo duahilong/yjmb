@@ -33,14 +33,25 @@ lhm:
     - memory
     - gpu
     - storage
-  # 传感器只开这些组，越少越快。本机实测（管理员模式）：
-  #   cpu 458ms / motherboard 147ms / gpu 171ms / storage 133ms / memory 2332ms
-  # memory 组读 DIMM SPD 要 2.3 秒，默认不在这里开，见 memory_spd。
+  # 传感器开哪些组，越少越快。本机实测（管理员模式）：
+  #   cpu 211ms / motherboard +300ms / gpu 171ms / storage 133ms / memory 4.6s
+  # 注：总览的实时监控固定只刷 cpu + motherboard + memory（跳过显卡/存储），
+  #     见 gui/live_cpu.py 的 LIVE_CATEGORIES；这里供采集流程使用。
+  # memory 组读 DIMM SPD 要 4.6 秒，默认不在这里开，见 memory_spd。
   sensor_groups:
     - gpu
   # DIMM SPD（时序/温度）很慢，默认关闭；需要时在传感器页按需加载
   memory_spd: false
   open_timeout: 15   # 首次打开 Computer 的软超时提示阈值（秒）
+
+# CPU 风扇通道覆盖（可选）
+# LHM 给风扇的命名是 SuperIO 通道号（Fan #1 … Fan #N），名字里没有
+# 「这路接的是 CPU 还是机箱」。默认靠运行时转速波动差异自动判定
+# （见 utils/lhm/fan_pick.py），不需要改这里。
+# 已知主板对应哪一路时，可钉死（board 不匹配则忽略本项）：
+# fan_mapping:
+#   board: "H510M LIGHTXY"
+#   cpu: "Fan #2"
 
 # GUI 设置
 gui:

@@ -140,6 +140,29 @@ class Settings:
         except (TypeError, ValueError):
             return 15
 
+    def fan_mapping(self) -> dict:
+        """CPU 风扇的配置覆盖（可选）。
+
+        LHM 给风扇的命名是 SuperIO 通道号（``Fan #2``），名字里没有「哪一路是
+        CPU」。默认靠运行时波动差异判定（见 ``utils/lhm/fan_pick.py``）；
+        已知主板时可以用这里钉死：
+
+            fan_mapping:
+              board: "H510M LIGHTXY"\n              cpu: "Fan #2"\n
+        只读一次字典，不涉及文件 IO（配置在启动时已加载）。
+        """
+        section = self._config.get("fan_mapping")
+        if not isinstance(section, dict):
+            return {}
+        board = section.get("board")
+        cpu = section.get("cpu")
+        mapping = {}
+        if isinstance(board, str) and board.strip():
+            mapping["board"] = board.strip()
+        if isinstance(cpu, str) and cpu.strip():
+            mapping["cpu"] = cpu.strip()
+        return mapping
+
     def apply_cli_overrides(self, args) -> None:
         """将命令行参数覆盖到配置中"""
         if getattr(args, "no_color", False):

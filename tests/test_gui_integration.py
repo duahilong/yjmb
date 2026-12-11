@@ -215,7 +215,42 @@ def test_overview_motherboard_does_not_repeat_chipset():
         "UEFI": True,
     })
     assert summary == "Intel Z790"
-    assert devices[0][1] == "BIOS P.60 · UEFI 支持"
+    # 没给日期时不能凭空多出括号；UEFI 支持不再占位（右列太窄会折行）
+    assert devices[0][1] == "BIOS P.60"
+
+
+def test_overview_motherboard_shows_bios_date():
+    """总览「主板」卡片要带上 BIOS 出厂日期——判断固件是否需要更新就看它。"""
+    from gui.pages.overview import OverviewPage
+
+    _summary, devices = OverviewPage._category_content("motherboard", {
+        "厂商": "Galaxy Microsystems Ltd.",
+        "型号": "H510M LIGHTXY",
+        "芯片组": "Intel H510",
+        "BIOS_版本": "5.19",
+        "BIOS_日期": "2022-06-17",
+        "UEFI": True,
+    })
+    assert devices[0][1] == "BIOS 5.19（2022-06-17）"
+
+
+def test_overview_motherboard_without_bios_version_but_with_date():
+    from gui.pages.overview import OverviewPage
+
+    _summary, devices = OverviewPage._category_content("motherboard", {
+        "厂商": "Micro-Star",
+        "型号": "Z790MPOWER",
+        "BIOS_日期": "2026-09-24",
+        "UEFI": True,
+    })
+    # 没有版本号时不显示日期（括号会挂空）
+    assert devices[0][1] == ""
+
+    # 真正跑传统 BIOS 时才提示，那才是异常点
+    _s, legacy = OverviewPage._category_content("motherboard", {
+        "厂商": "Micro-Star", "型号": "Z790MPOWER", "BIOS_版本": "P.60", "UEFI": False,
+    })
+    assert legacy[0][1] == "BIOS P.60 · 传统 BIOS"
 
 
 def test_motherboard_chipset_metric_is_concise():

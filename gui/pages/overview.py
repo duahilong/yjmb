@@ -332,6 +332,20 @@ class OverviewPage(QWidget):
         self._mem_history: deque = deque(maxlen=60)
         self._live_mem_load: float | None = None
         self._live_mem_temps: list = []
+        # SPD 里认识的内存条数量：>0 却没温度 = 内存条本身没有热敏电阻
+        self._live_dimm_count: int | None = None
+        # 是否采过 memory 组（None = 没采）；采过才谈得上“有没有温度”
+        self._live_mem_has_dimm: bool | None = None
+        # 内存条节点里是否存在 DIMM 温度传感器（哪怕读不出值）
+        self._live_mem_temp_expected: bool = False
+        self._live_is_admin: bool = True
+        # 传感器“降级”：有功耗但没温度/风扇（缺 PawnIO 驱动等）
+        self._live_sensor_degraded: bool = False
+        # 具体原因（由 utils/lhm/driver_status 给出）
+        self._live_sensor_hint: str = "温度传感器不可读"
+        # 主板组的实时风扇/温度（同一张快照里顺带取的，不需要额外开销）
+        self._live_fans: list = []
+        self._live_board_rows: list = []
         self._pending: list[str] = []
         self._query = ""
         self._closed = False
@@ -341,6 +355,10 @@ class OverviewPage(QWidget):
         self._render()
 
     # ------------------------------------------------------------ public API
+
+    def live_board_rows(self) -> list[tuple[str, str]]:
+        """主板组的实时传感器行（风扇转速 + SuperIO 温度），给详情页用。"""
+        return list(self._live_board_rows)
 
     def set_result(self, result: CollectResult) -> None:
         if result is None:
@@ -713,20 +731,39 @@ class OverviewPage(QWidget):
             parts.append(f"{self._live_fan:.0f} RPM")
         if self._live_power is not None:
             parts.append(f"{self._live_power:.0f} W")
+        if self._live_temp is None:
+            # 没有温度就是异常状态：必须说清原因（缺驱动 / 缺权限 / 传感器不可读）。
+            # 只有功耗（常见于未装 PawnIO 驱动的机器）不能让用户看到孤零零的
+            # 「0 W」以为程序坏了。
+            if self._live_sensor_error:
+                return self._live_sensor_error
+            if not self._live_is_admin:
+                return "需管理员权限"
+            if parts:
+                parts.append(self._live_sensor_hint)
+                return " · ".join(parts)
+            return self._live_sensor_hint
         if parts:
             return " · ".join(parts)
         if self._live_sensor_error:
             return self._live_sensor_error
-        return "需管理员权限"
+        return "需管理员权限" if not self._live_is_admin else self._live_sensor_hint
 
     def _on_live_cpu(self, payload: dict) -> None:
         """接收后台采样：更新 CPU 与内存两张卡。"""
         # 内存部分先处理：即使 CPU 的 load 暂时取不到，内存也该更新
         self._on_live_memory(payload)
 
+        if payload.get("fans") is not None:
+            self._live_fans = payload["fans"]
+        if payload.get("board_rows") is not None:
+            self._live_board_rows = payload["board_rows"]
+
         load = payload.get("load")
         if load is None:
             return
+        # LHM 没温度/风扇时它的负载也可能恒为 0，此时上面算的 psutil 负载更可信
+        # （payload["load"] 本来就是 psutil 的结果，这里只是确保不被覆盖）
         if payload.get("temp") is not None:
             self._live_temp = payload["temp"]
         if payload.get("fan") is not None:
@@ -771,15 +808,34 @@ class OverviewPage(QWidget):
         )
 
     def _memory_live_subtitle(self) -> str:
-        """每根内存条一个温度，有几根显示几根。"""
+        """每根内存条一个温度，有几根显示几根；读不到就说清原因。
+
+        三种“没有温度”要分开，否则用户会被误导：
+
+        | 情况 | 显示 |
+        |---|---|
+        | 有待机温度 | ``30.5 °C · 29.2 °C`` |
+        | SPD 读到了内存条，但它没有热敏电阻 | 「内存条无温度传感器」 |
+        | SPD 读到了内存条，温度条目存在但读不出值（没提权/驱动） | 「内存温度需管理员权限」 |
+        | 根本没采 SPD（默认配置，省 4.6 秒启动） | 留空 |
+        """
         temps = self._live_mem_temps or []
         if temps:
             return " · ".join(f"{item['value']:.1f} °C" for item in temps)
         if self._live_sensor_error:
             return self._live_sensor_error
-        if self._live_mem_load is not None:
-            return "内存温度需管理员权限"
-        return ""
+        if self._live_mem_load is None:
+            return ""
+        # 从未采过 SPD：不提温度（默认配置就是这样，避免误导）
+        if not self._live_mem_has_dimm:
+            return ""
+        if not self._live_dimm_count:
+            # 采到了 memory 组却没有内存条节点：不是权限问题就是 SPD 读失败
+            return "内存条信息需管理员权限" if not self._live_is_admin else "未读到内存 SPD"
+        if self._live_mem_temp_expected:
+            # 节点里有 DIMM 温度条目，但值读不出来 → 多半是没权限/缺驱动
+            return "内存温度需管理员权限" if not self._live_is_admin else "内存温度不可读（需 PawnIO 驱动）"
+        return "内存条无温度传感器"
 
     def _on_live_memory(self, payload: dict) -> None:
         """从同一条采样里更新内存卡片。"""
@@ -790,6 +846,20 @@ class OverviewPage(QWidget):
         temps = payload.get("memory_temps")
         if temps is not None:
             self._live_mem_temps = temps
+        dimm_count = payload.get("dimm_count")
+        if dimm_count is not None:
+            self._live_dimm_count = int(dimm_count)
+        sampled = payload.get("mem_spd_sampled")
+        if sampled is not None:
+            self._live_mem_has_dimm = bool(sampled)
+        if payload.get("mem_temp_expected") is not None:
+            self._live_mem_temp_expected = bool(payload["mem_temp_expected"])
+        if payload.get("is_admin") is not None:
+            self._live_is_admin = bool(payload["is_admin"])
+        if payload.get("sensor_degraded") is not None:
+            self._live_sensor_degraded = bool(payload["sensor_degraded"])
+        if payload.get("sensor_hint"):
+            self._live_sensor_hint = str(payload["sensor_hint"])
 
         card = self._metric_cards.get("memory")
         if card is None:
@@ -963,15 +1033,23 @@ class OverviewPage(QWidget):
 
         if category == "motherboard":
             bios = _field(record, "BIOS_版本")
+            bios_date = _field(record, "BIOS_日期")
             summary = _text(record, "芯片组", "") or (
                 f"BIOS {bios}" if bios != values.MISSING else "主板信息"
             )
             name = _join(_text(record, "厂商"), _text(record, "型号")) or "主板"
-            spec = _join(
-                f"BIOS {bios}" if bios != values.MISSING else "",
-                f"UEFI {_field(record, 'UEFI')}"
-                if _field(record, "UEFI") != values.MISSING else "",
-            )
+            # BIOS 版本 + 出厂日期：查"固件要不要更新"时最常看的就是日期。
+            # 「UEFI 支持」不再放进来：Win10/11 机器几乎全是 UEFI，属于冗余信息，
+            # 而且这一列很窄（右列约 330px），三个字段会折成三行很难看。
+            # 只有真的跑在传统 BIOS 上时才提示，那才是用户需要知道的异常情况。
+            bios_text = ""
+            if bios != values.MISSING:
+                bios_text = f"BIOS {bios}" if bios_date == values.MISSING else (
+                    f"BIOS {bios}（{bios_date}）"
+                )
+            legacy = _field(record, "UEFI")
+            legacy_text = "传统 BIOS" if legacy not in (values.MISSING, "支持", "True", "是") else ""
+            spec = _join(bios_text, legacy_text)
             return summary, [(name, spec, "ok")]
 
         if category == "memory":

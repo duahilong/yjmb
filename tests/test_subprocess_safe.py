@@ -103,6 +103,10 @@ def test_all_subprocess_calls_go_through_wrapper():
         rel = path.relative_to(root)
         if rel.parts[0] in ("tests", "tools", "build", "dist", "prototypes"):
             continue
+        # 虚拟环境 / 依赖目录不属于本项目代码（site-packages 里自有 subprocess 调用）
+        if any(part in (".venv", "venv", "env", "site-packages", "node_modules")
+               for part in rel.parts):
+            continue
         if ".trae-html-share-packages" in str(rel):
             continue
         if path in allowed:

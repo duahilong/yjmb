@@ -1,5 +1,269 @@
 # Changelog
 
+## [0.9.1] - 2026-12-11
+
+### Changed
+
+- **总览「主板」卡片加上 BIOS 出厂日期**：`BIOS 5.19（2022-06-17）`。
+  日期来自 `Win32_BIOS.ReleaseDate`（采集层一直在采，只是总览没展示），
+  查「固件要不要更新」时最常看的就是它。主板详情页原本就有这一行。
+- 同一行不再显示「UEFI 支持」：Win10/11 机器几乎全是 UEFI，属于冗余信息；
+  而右列卡片只有约 330px，三个字段会被挤成三行。改为**只在传统 BIOS 下**
+  提示「传统 BIOS」—— 那才是需要用户注意的异常情况。
+
+
+## [0.9.0] - 2026-12-11
+
+### Added
+
+- **PawnIO 驱动随 EXE 分发，首次启动静默安装 —— 用户不需要单独装任何东西**。
+  - 内嵌官方安装器 `assets/pawnio/PawnIO_setup.exe`（3.4MB，v2.2.0），
+    许可证明文允许「原样分发（unmodified）」。
+  - `utils/lhm/driver_install.py`：检测 → 解压到临时目录 → `-install -silent`
+    → 校验注册表与 `.sys` 是否存在；使用 `subprocess_safe` 调用（不闪控制台）。
+    安装器 SHA256 固定为 `1F519A22…3032`，**哈希不符拒绝执行**。
+  - 在采样线程里执行（不阻塞首帧），安装完成后同一线程直接打开 LHM 会话，
+    温度/风扇/DIMM 立刻可用，**不需要重启程序**。
+  - CLI 版同样会尝试安装（普通权限下失败则静默跳过）。
+  - EXE 57.3 → **60.0 MB**（+3.4MB），启动无额外开销（只有缺驱动时才执行）。
+
+### Fixed
+
+- **卸载残留会被误判为“已安装”**。实测 `PawnIO_setup.exe -uninstall -silent`
+  返回 0，但注册表键 `Services\PawnIO` **不会删掉**，`Program Files\PawnIO\PawnIOLib.dll`
+  也可能留下；只看注册表就会跳过安装，温度永远读不到。
+  现在 `driver_status.pawnio_installed()` 要求 **ImagePath 指向的 .sys 真实存在**，
+  并新增 `install_state()`（`absent` / `partial` / `installed`）；
+  安装器返回 `183 (ERROR_ALREADY_EXISTS)` 时也要 `.sys` 在才算“已安装”。
+
+### Verified（端到端实测）
+
+1. 完全卸载驱动（删服务 + 删 DriverStore + 删 Program Files）；
+2. 运行打包后的 EXE（探针版，同一套代码）→ `state=absent` →
+   自动解压并静默安装 → `ensure=installed`；
+3. 同一进程随后读到 **CPU 45 °C / 23.0 W / 5 路风扇**，无需重启。
+
+
+## [0.8.1] - 2026-12-11
+
+修的是**另一台机器**（MAG B660M + i5-13600K）上看到的两处错误提示：
+处理器卡片只有 `0 W`、内存卡片写「内存温度需管理员权限」。
+
+### Fixed
+
+- **CPU 只显示 `0 W`、没有温度/风扇**。LHM 在没装 **PawnIO 内核驱动**的
+  机器上仍能加载，但温度/功耗这类 MSR/SMBus 传感器读不到（或读出 0）。
+  界面之前只用“有哪些值”拼提示，于是只剩一个孤零零的 `0 W`，看不出原因。
+  现在：
+  - 新增 `utils/lhm/driver_status.py`：用**注册表**判断 PawnIO 是否安装/启用
+    （不跑子进程，不拖慢启动），给出具体原因：
+    「温度需 PawnIO 驱动」/「温度需启动 PawnIO 驱动」/「温度传感器不可读」；
+  - 没有温度时提示会体现在副标题：`0 W · 温度需 PawnIO 驱动`；
+    非管理员时仍显示「需管理员权限」；
+  - 导出 JSON 新增 `sensor_diagnostics`（pawnio_installed / pawnio_running /
+    dotnet_runtime），方便远程排查。
+- **内存卡片谎报「内存温度需管理员权限」**。根因：默认配置下实时采样
+  **不读 SPD**（`lhm.memory_spd=false`，为了省 4.6 秒），于是
+  `dimm_count=0`，旧逻辑把“没采”当成了“没权限”。
+  现在把三种“没有温度”分开：
+
+  | 情况 | 显示 |
+  |---|---|
+  | 没采 SPD（默认） | 留空 |
+  | 采到了但一根内存条都没读到 | 「内存条信息需管理员权限」/「未读到内存 SPD」 |
+  | 有 DIMM 温度条目但值读不出 | 「内存温度需管理员权限」/「内存温度不可读（需 PawnIO 驱动）」 |
+  | 读到了内存条但没有热敏电阻 | 「内存条无温度传感器」 |
+
+  为此采样载荷新增 `mem_spd_sampled` / `mem_temp_expected` / `is_admin` /
+  `sensor_degraded` / `sensor_hint`，`LhmSession` 新增只读属性 `sensor_groups`。
+- `memory_info.has_dimm_temperature_sensor()`：区分“没有传感器”与“传感器读不出值”。
+
+### Note
+
+- 实测确认：用 **net472 资产 + 自带 .NET 10（coreclr）** 会报
+  `Method not found: Mutex..ctor(Boolean, String, Boolean ByRef, MutexSecurity)`
+  —— 这个重载在 .NET Core 5+ 已移除。所以**运行时与资产必须成对**：
+  net472 → .NET Framework（默认），net10.0 → coreclr。
+
+
+## [0.8.0] - 2026-12-11
+
+本次主题：**换回 Windows 自带的 .NET Framework 4.8，并把启动与传感器读取提速**。
+
+### Changed：运行时改为 .NET Framework（0.7.0 完成，本节补齐文档）
+
+- LHM 改用 **net472 资产**，pythonnet 走 **netfx** 加载器。
+  .NET Framework 4.8 是 Win10/11 系统组件 → **用户机器零安装，EXE 不内嵌运行时**。
+- EXE 96.1MB → **57MB**；`import clr` 0.43s、`Computer.Open()` 0.48s。
+- 传感器数量与 coreclr 完全一致（管理员）：cpu 35/35、gpu 35/35、主板 22/19、
+  内存 42/42、存储 30/26。
+- coreclr 降为可选回退（`HWINFO_DOTNET_RUNTIME=coreclr` + `HWINFO_BUNDLE_DOTNET=1`）。
+
+### Performance
+
+| 优化项 | 之前 | 之后 | 说明 |
+|---|---|---|---|
+| 窗口首次出现 | 4.05s | **3.69s** | 设置页/关于页改为懒加载 |
+| 主窗口构建（打点 0.8.0） | 1271ms | **1207ms** | 同上；其中设置页构造 268ms、关于页 26ms 首屏根本用不到 |
+| 采集总耗时 | 5.77s | **~1.6s** | GUI 不再强制顺序采集，改按 `collect.parallel` |
+| 实时传感器刷新 | 62~81ms/帧 | **6~7ms/帧** | 只读缓存值 + 只刷 CPU/主板/内存 |
+| 首帧 CPU 温度 | 4.6s+ | **0.97s** | 实时采样默认不再开 `memory`（SPD）组 |
+
+- **低开销刷新**：新增 `LhmSession.refresh_values()` / `refresh_values_for()`。
+  `Accept`（让驱动重新采样）实测 60~110ms，而**读取传感器值只需 2.4ms**。
+  新增骨架缓存（硬件 Identifier → 传感器静态字段），每帧只重读 `Value`，
+  99 个传感器从 12ms 降到 4ms，字段与完整 dump 一致。
+- **按硬件刷新**：`Accept` 的成本几乎全在 CPU 频率/温度（54~74ms）、
+  显卡（91.7ms）、机械硬盘 SMART（144.7ms）。实时监控只刷
+  `cpu/motherboard/memory`，跳掉显卡与存储。
+- **采集并行度**：GUI 原写死 `parallel=False`（担心 win32com 首次属性访问
+  并发互等）。实测 `_preload_backend()` 预热后并行 3 轮 **0 错误**、
+  1.4s vs 顺序 2.7s，改为尊重 `config.yaml` 的 `collect.parallel`。
+- **启动诊断打点**：`startup_trace` 在窗口构建各阶段加了细粒度标记，
+  方便后续继续优化（`debug.cfg` 里 `startup_trace=1` 开启）。
+
+### Fixed
+
+- 内存卡片在默认配置（`lhm.memory_spd=false`，不采 SPD）下不再谎报
+  「内存温度需管理员权限」，副标题留空。
+- `dist/config.yaml`（老版本自动生成）缺 `lhm` 段 → 程序内设置页无论怎么改
+  都被它覆盖回默认。现已补全为标准格式。
+
+
+## [0.7.0] - 2026-12-11
+
+### Changed
+
+- **不再依赖 .NET 10，也不再内嵌运行时**：LHM 换成 **net472 资产**，
+  pythonnet 走 **netfx（.NET Framework 4.x）** 加载器。.NET Framework 4.8 是
+  Windows 10/11 的系统组件，所以**用户机器什么都不用装，EXE 也回到 57MB**。
+  - 体积：96.1MB → **56.9MB**
+  - 启动首帧：5.0~6.0s → **3.65 / 3.99 / 4.10s（均 3.99s，实测 3 次）**
+  - 加载速度：`import clr` 0.43s、`Computer.Open()` 0.48s（coreclr 分别约 0.5s / 0.7s）
+  - 传感器数量**完全一致**（管理员）：cpu 35/35、gpu 35/35、主板 22/19、
+    内存 42/42、存储 30/26
+- `utils/lhm/runtimes/` 全套换成 net472 资产，并补齐 `System.Memory` /
+  `System.Runtime.CompilerServices.Unsafe` / `System.Numerics.Vectors` / 访问控制类程序集。
+- coreclr 改为**可选回退**：设 `HWINFO_DOTNET_RUNTIME=coreclr` 才走，
+  需要时再用 `HWINFO_BUNDLE_DOTNET=1` 把 .NET 10 内嵌进 EXE。
+
+### Fixed
+
+- net472 迁移过程中踩到的三个 `TypeLoadException` / `FileNotFoundException`
+  （缺 Unsafe / Numerics.Vectors、误用 net10 的 DiskInfoToolkit）已在
+  `runtimes/README.md` 写明。
+
+
+## [0.6.0] - 2026-12-11
+
+### Added
+
+- **单个 EXE 自带 .NET 运行时，用户机器不需要安装任何 .NET 或其它软件**。
+  之前 LHM 依赖系统的 .NET 10；没装的机器上 CPU/内存卡片显示
+  「pythonnet 不可用: Failed to create a .NET runtime (coreclr)」。
+  现在 `build/hwinfo.spec` 把 `build/dotnet-bundle/`（.NET 10 控制台运行时，
+  约 93MB）打进单文件 EXE，`loader.py` 启动时发现它就把 `DOTNET_ROOT`
+  指过去，**不碰系统安装、不调 `dotnet` CLI**。
+  实测：把 `C:\Program Files\dotnet` 整体改名（模拟从未装过 .NET），
+  EXE 仍正常启动并读到 CPU 29 / GPU 35 / 主板 / 存储 26 个传感器。
+- `tools/make_dotnet_bundle.py`：从 NuGet 拉 `Microsoft.NETCore.App.Runtime.win-x64`
+  并组装成 hostfxr 认的目录结构（`host/fxr/<ver>` + `shared/Microsoft.NETCore.App/<ver>`）。
+  最新 LTS 可用 `--version` 指定。
+
+### Changed
+
+- 运行时选择分两档：**自带运行时优先**（`bundled_dotnet_root()`），
+  没有才扫系统已装运行时，且按 LHM DLL 的 TFM 选最低匹配主版本。
+- EXE 体积 56.9MB → **96.1MB**（增加 39MB：自带 .NET 运行时压缩后）。
+  启动首帧 4.8~5.4 秒（多解压一个运行时，比 0.5.x 慢约 0.5~1 秒）。
+- 只用 `Microsoft.NETCore.App`（不包 WindowsDesktop），实测 LHM 不需要 WPF/WinForms。
+
+
+## [0.5.1] - 2026-12-11
+
+### Fixed
+
+- **其他电脑上 LHM 加载失败，CPU / 内存卡片刷满“pythonnet 不可用: Failed to
+  create a .NET runtime (coreclr) using the parameters {}”**。根因不在 LHM，而在
+  .NET 运行时的**版本选择**：旧代码只设了 `PYTHONNET_RUNTIME=coreclr`，pythonnet
+  内部调 `clr_loader.get_coreclr()` 不指定版本，clr_loader 会**取已装运行时里
+  版本最高的那个**去写 runtimeconfig。开发机同时装了 .NET 10 与 8，于是“最高”
+  选到 10；换到只装了 .NET 8 的机器（如 MAG B660M 那台），10 不存在，直接失败。
+  现在 `utils/lhm/loader.py` 先按 LHM DLL 的真实 TFM（net10 → net9 → net8）
+  选**最低的匹配主版本**，写入 `PYTHONNET_CORECLR_RUNTIME_VERSION`，
+  不再依赖“最高版本”；运行时列表为空或选不到时才回退到旧行为。
+- **共享 .NET 目录里有解析不了的版本目录时整条加载链崩掉**（人为改名备份
+  `_10.0.16_off` 之类会让 `version_info` 抛 `ValueError`）。现在会过滤掉这些
+  坏目录，正常运行时一个不少。
+- 内存卡片文案：SPD 读到内存条但没温度传感器时显示「内存条无温度传感器」
+  而不是「内存温度需管理员权限」（已在 0.4.1，此次一并文档）。
+
+### Changed
+
+- `LiveCpuWorker` 的 payload 增加 `fan_name` / `fan_confidence` / `fans` /
+  `board_rows`；`fan` 改为“判定出的 CPU 风扇转速”（判不出就是 `None`）。
+- `Settings.fan_mapping()` 与 `config.yml` 里的 `fan_mapping` 注释示例（默认不启用）。
+
+### Verified
+
+- 模拟对照机（临时把 .NET 10 目录改名，只留 8.0.34）：旧代码报
+  `Failed to create a .NET runtime (coreclr) using the parameters {}`，
+  新代码 `available=True`，选到 8.0，CPU 29 个传感器正常；
+  但 gpu/motherboard 在 .NET 8 下报 `Could not load type MemoryMarshal` ——
+  这是 LHM 0.9.6 的 net10.0 资产要求，**必须装 .NET 10 运行时**，
+  已在 docs 里写明。
+
+
+## [0.5.0] - 2026-12-11
+
+### Added
+
+- **CPU 风扇自动识别**（`utils/lhm/fan_pick.py`）。之前 CPU 卡片的风扇永远是空的：
+  代码里写死 `first_value("motherboard", "Fan", "CPU Fan")`，而 ITE / Nuvoton 这类
+  台式机 SuperIO 的风扇叫 `Fan #1` … `Fan #N`，名字永远对不上。
+  现在不靠名字，靠判据：
+  1. **配置覆盖** `fan_mapping`（`board` + `cpu`，主板不符则忽略）；
+  2. **只有一路在转** → 直接采纳；
+  3. **多路在转** → 比较转速变异系数（stdev/mean），CPU 风扇随温度调速、
+     机箱风扇基本恒定；分差不够大就**不下结论**（CPU 卡不显示风扇，
+     宁可不说也不说谎）。实测依据（i3-10100 满载 25s）：`Fan #2` CV=0.0132
+     （CPU 散热器） vs `Fan #3` CV=0.0018（机箱），差 7 倍。
+- **主板详情页新增「实时传感器」**：SuperIO 的风扇转速 + PWM + 温度，
+  数据直接复用总览页采样线程已经算好的行，不额外刷新。
+
+### Performance
+
+- 零额外 LHM 开销：风扇与主板温度都从**同一张已刷新的快照**里取，
+  不新增 `Accept`（那是刷新成本的全部来源，约 70ms），也不新增硬件组。
+- 判定本身是纯 Python：`observe()+decide()` 实测 **12µs/帧**（1Hz 采样下
+  占一帧的 0.0012%），判定器构造 0.8µs 且发生在后台采样线程里，
+  启动路径上没增加任何东西。
+- `_coefficient_of_variation` 手算而不用 `statistics.pstdev`：后者走精确
+  有理数运算要 28µs，手算 1.5µs（18 倍），精度差异对 0.004 阈值无影响。
+- 新增 `tools/bench_fan_pick.py` 可随时复测。
+
+### Changed
+
+- `LiveCpuWorker` 的 payload 增加 `fan_name` / `fan_confidence` / `fans` / `board_rows`；
+  `fan` 改为“判定出的 CPU 风扇转速”（判不出就是 `None`）。
+- `Settings.fan_mapping()` 与 `config.yml` 里的 `fan_mapping` 注释示例（默认不启用）。
+
+
+## [0.4.1] - 2026-12-11
+
+### Fixed
+
+- **内存卡片不再一律甩锅给管理员权限**。上一版只要读到占用、没读到 DIMM 温度就显示
+  「内存温度需管理员权限」，即使程序已经以管理员启动（本机实测即如此）。
+  现在采样线程额外上报 `dimm_count`（SPD 里认识的内存条数量）：
+  - `dimm_count > 0` 却没有任何温度 → 「**内存条无温度传感器**」——台式机 UDIMM、
+    多数不带热敏电阻的 DDR4/DDR5 就是这种状态，是硬件本身没传感器；
+  - `dimm_count == 0` → 仍然显示「内存温度需管理员权限」（SPD 走 SMBus，确实要提权）。
+
+### Changed
+
+- `utils/lhm/memory_info.py` 新增 `count_dimm_nodes()`，并把「Total / Virtual Memory」
+  这类占用节点排除在内存条之外；DIMM 温度提取同样跳过占用节点。
 ## [0.4.0] - 2026-12-10
 
 ### Added

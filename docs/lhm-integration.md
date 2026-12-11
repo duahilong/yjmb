@@ -208,9 +208,15 @@ SPD 打开要 2–3 秒。采样线程在这之前**先发一帧只有 psutil �
 
 ## 必须遵守的约束
 
-1. **coreclr**：`loader` 会在导入 `clr` 前设置 `PYTHONNET_RUNTIME=coreclr`。
-   手动在别处 `import clr` 会绕过这一步，导致加载 .NET Framework 而失败。
-2. **DLL 平铺**：`runtimes/` 下不能按 TFM 分子目录。
+1. **运行时：默认 netfx（.NET Framework 4.x）**。`loader._configure_runtime()`
+   在导入 `clr` 前设 `PYTHONNET_RUNTIME=netfx`，配合 `runtimes/` 里的 **net472**
+   资产——.NET Framework 4.8 是 Windows 自带组件，用户机器不用装任何东西。
+   手动在别处 `import clr` 会绕过这一步（pythonnet 默认会拿 netfx，但版本
+   探测与错误提示就不是我们这套了）。
+   coreclr 仍是**可选回退**（`HWINFO_DOTNET_RUNTIME=coreclr`），那时才需要
+   .NET 10 或 `HWINFO_BUNDLE_DOTNET=1` 内嵌运行时。
+2. **DLL 平铺**：`runtimes/` 下不能按 TFM 分子目录；也不能混用 net10.0 资产
+   （netfx 下会报 `TypeLoadException`，见 `runtimes/README.md`）。
 3. **进程内单实例**：LHM 内部非线程安全，`session.py` 用模块级锁串行化所有访问。
 4. **Visitor 只注册一次**：pythonnet 会把实现 CLR 接口的 Python 类注册成托管类型，
    每次新建同类会抛 `Duplicate type name within an assembly`，随后**所有**
@@ -446,3 +452,59 @@ sensors_session: nodes=3, sensors=162, valued=86
   存储 133ms。已用「按组惰性启用」（`enable_sensors` + `sensor_groups`）应对；
   内存组只在总览实时卡片需要 DIMM 温度时才开，且采样线程先发 psutil 帧，
   不让 2.3 秒的 SPD 打开拖住曲线。
+
+
+## 读不到温度时的排查顺序（0.8.1）
+
+界面上「温度需 PawnIO 驱动」这类提示来自 `utils/lhm/driver_status.py`
+（读注册表 `SYSTEM\CurrentControlSet\Services\PawnIO`，**不跑子进程**，
+不拖慢启动）：
+
+| 显示 | 含义 | 处理 |
+|---|---|---|
+| 温度需 PawnIO 驱动 | 注册表里没有 PawnIO 服务，或 `.sys` 已不在 | 一般不会出现：EXE 会在首次启动静默安装；持续出现就导出 JSON 看 `sensor_diagnostics` |
+| 温度需启动 PawnIO 驱动 | 服务存在但被禁用（Start=4） | 修正启动类型后重启 |
+| 温度传感器不可读 | 驱动正常，但这块板/这颗 U 的传感器不支持 | 看导出 JSON 的 `sensor_diagnostics` |
+| 需管理员权限 | 非管理员运行（传感器需提权） | 用带 manifest 的 EXE |
+
+导出 JSON 里含 `sensor_diagnostics`：`pawnio_installed` / `pawnio_running` /
+`dotnet_runtime`，远程排查直接看这三项即可。
+
+### 驱动是怎么装上的（0.9.0）
+
+`utils/lhm/driver_install.py` 在采样线程开头调用 `ensure_installed()`：
+
+1. 已装且 `.sys` 在 → 直接返回（0 开销）；
+2. 未装 / 残留（`partial`）→ 从 `_MEIPASS/assets/pawnio/` 取出内嵌安装器，
+   校验 SHA256，解压到临时目录，静默执行 `-install -silent`；
+3. 装完重新检查注册表 + `.sys`，随后照常打开 LHM 会话。
+
+安装器返回码：`0` 成功 / `183` 已存在 / 其他失败（会记日志并在卡片提示）。
+
+## 版本时间线（LHM 接入相关）
+
+| 版本 | 关键变化 |
+|---|---|
+| 0.4.0 | 总览内存卡改实时监控（DIMM 温度） |
+| 0.4.1 | 内存无温度时说清原因，不再一律「需管理员权限」 |
+| 0.5.0 | **CPU 风扇自动识别**（`fan_pick.py`）；主板详情页加实时传感器 |
+| 0.5.1 | 修 .NET 运行时版本选择（不再取"最高版本"） |
+| 0.6.0 | 尝试内嵌 .NET 10（后于 0.7.0 取消） |
+| 0.7.0 | **换回 .NET Framework 4.8 + net472 资产**，EXE 回到 57MB |
+| 0.8.0 | 性能：`refresh_values` / 骨架缓存 / 按硬件刷新；采集并行；启动懒加载 |
+| 0.8.1 | 驱动缺失提示（`driver_status.py`）；内存卡片文案分档 |
+| 0.9.0 | **PawnIO 安装器内嵌 EXE，首次启动静默安装** |
+| 0.9.1 | 总览主板卡片加 BIOS 出厂日期 |
+
+## 相关文件
+
+| 文件 | 作用 |
+|---|---|
+| `utils/lhm/loader.py` | 运行时选择（netfx 默认 / coreclr 回退）、DLL 目录 |
+| `utils/lhm/session.py` | Computer 生命周期、快照、`refresh_values(_for)`、`refresh_hardware` |
+| `utils/lhm/fan_pick.py` | CPU 风扇判定（三档判据 + 置信度） |
+| `utils/lhm/memory_info.py` | DIMM 温度提取、`count_dimm_nodes`、`has_dimm_temperature_sensor` |
+| `utils/lhm/driver_status.py` | PawnIO 安装/运行状态（注册表 + `.sys` 存在性） |
+| `utils/lhm/driver_install.py` | 内嵌安装器：检测 → 哈希校验 → `-install -silent` |
+| `utils/lhm/runtimes/` | net472 托管 DLL（含三个 BCL 补丁包） |
+| `assets/pawnio/` | 官方安装器（原样分发，见该目录 README） |

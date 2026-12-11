@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from utils.lhm.memory_info import (
+    count_dimm_nodes,
     extract_dimm_temps,
     extract_memory_load,
     is_dimm_temperature,
@@ -98,6 +99,18 @@ def test_extract_temps_sorted_by_dimm_index():
 
 def test_extract_handles_unavailable_snapshot():
     assert extract_dimm_temps(None) == []
+
+
+def test_count_dimm_nodes_ignores_aggregate_nodes():
+    snapshot = FakeSnapshot([
+        _mem_node("Virtual Memory", []),
+        _mem_node("Total Memory", []),
+        _mem_node("Golden Empire - CL16-18-18D4-3000 (#0)", []),
+        _mem_node("Golden Empire - CL16-18-18D4-3000 (#2)", []),
+    ])
+    assert count_dimm_nodes(snapshot) == 2
+    assert count_dimm_nodes(None) == 0
+    assert count_dimm_nodes(FakeSnapshot([], available=False)) == 0
     assert extract_dimm_temps(FakeSnapshot([], available=False)) == []
 
 
@@ -148,13 +161,70 @@ def test_memory_card_shows_one_temp(qapp):
     assert subtitle == "33.0 °C"
 
 
-def test_memory_card_without_temps_explains_permission(qapp):
+def test_memory_card_dimm_nodes_without_sensors(qapp):
+    """SPD 读到了内存条、但它没有热敏电阻：显示硬件结论，不甩锅权限。"""
     from gui.pages.overview import OverviewPage
 
     page = OverviewPage()
-    page._on_live_memory({"memory_load": 40.0, "memory_temps": []})
+    page._on_live_memory({
+        "memory_load": 75.0, "memory_temps": [], "dimm_count": 2,
+        "mem_spd_sampled": True, "mem_temp_expected": False, "is_admin": True,
+    })
     subtitle = page._metric_cards["memory"].subtitle_label.text()
-    assert "管理员" in subtitle
+    assert subtitle == "内存条无温度传感器"
+    assert "管理员" not in subtitle
+
+
+def test_memory_card_dimm_sensor_present_but_unreadable_not_admin(qapp):
+    """传感器在、值读不出来，且不是管理员 → 才说「需管理员权限」。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({
+        "memory_load": 75.0, "memory_temps": [], "dimm_count": 2,
+        "mem_spd_sampled": True, "mem_temp_expected": True, "is_admin": False,
+    })
+    assert "管理员" in page._metric_cards["memory"].subtitle_label.text()
+
+
+def test_memory_card_dimm_sensor_unreadable_as_admin_points_to_driver(qapp):
+    """管理员下仍读不到 DIMM 温度 → 提示 PawnIO 驱动，而不是胡说权限。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({
+        "memory_load": 75.0, "memory_temps": [], "dimm_count": 2,
+        "mem_spd_sampled": True, "mem_temp_expected": True, "is_admin": True,
+    })
+    subtitle = page._metric_cards["memory"].subtitle_label.text()
+    assert "PawnIO" in subtitle
+
+
+def test_memory_card_no_dimm_nodes_on_other_machine(qapp):
+    """对照机现象：memory 组开了却一个内存条节点都没有。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({
+        "memory_load": 49.0, "memory_temps": [], "dimm_count": 0,
+        "mem_spd_sampled": True, "mem_temp_expected": False, "is_admin": False,
+    })
+    assert "管理员" in page._metric_cards["memory"].subtitle_label.text()
+
+
+def test_memory_card_silent_when_spd_not_sampled(qapp):
+    """没采 SPD（默认 memory_spd=false）时不提温度，也不谎报缺权限。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({"memory_load": 40.0, "memory_temps": None, "dimm_count": None,
+                          "mem_spd_sampled": False})
+    subtitle = page._metric_cards["memory"].subtitle_label.text()
+    assert subtitle == ""
+
+    # 老载荷（完全没有这些字段）走同一分支
+    page._on_live_memory({"memory_load": 40.0})
+    assert page._metric_cards["memory"].subtitle_label.text() == ""
 
 
 def test_memory_card_history_is_bounded(qapp):

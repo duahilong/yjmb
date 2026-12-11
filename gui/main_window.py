@@ -44,11 +44,17 @@ class MainWindow(QMainWindow):
 
         # Load theme state before constructing pages so icons and inline-colored
         # widgets are created with the correct palette from the start.
+        from utils import startup_trace
+
         self._load_theme_state()
+        startup_trace.mark("WINDOW", "主题状态载入")
         self._build_ui()
+        startup_trace.mark("WINDOW", "外壳+页面构建完成")
         self._install_shortcuts()
         self.apply_appearance(rebuild=False)
+        startup_trace.mark("WINDOW", "appearance 应用完成")
         self._apply_default_geometry()
+        startup_trace.mark("WINDOW", "窗口几何完成")
         if auto_collect:
             from PySide6.QtCore import QTimer
             QTimer.singleShot(60, self.start_collect)
@@ -65,9 +71,12 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        from utils import startup_trace
+
         self.navigation = NavigationPane()
         self.navigation.category_selected.connect(self.navigate)
         outer.addWidget(self.navigation)
+        startup_trace.mark("WINDOW", "导航栏构建完成")
 
         right = QWidget()
         right.setObjectName("contentLayer")
@@ -88,8 +97,10 @@ class MainWindow(QMainWindow):
         right_lay.addWidget(self.stack, 1)
         outer.addWidget(right, 1)
 
+        startup_trace.mark("WINDOW", "命令栏构建完成")
         self._pages: dict[str, QWidget] = {}
         self._build_pages()
+        startup_trace.mark("WINDOW", "页面构建完成")
         self.navigate("overview")
 
     def _build_pages(self) -> None:
@@ -100,26 +111,35 @@ class MainWindow(QMainWindow):
             widget.hide()
             widget.deleteLater()
 
+        from utils import startup_trace
+
+        startup_trace.mark("WINDOW", "开始建总览页")
         self.overview = OverviewPage()
+        startup_trace.mark("WINDOW", "总览页完成")
         self.overview.category_selected.connect(self.navigate)
         self.detail = CategoryDetailPage()
+        startup_trace.mark("WINDOW", "详情页完成")
+        # 主板详情页需要实时风扇/温度行：直接复用总览页已经算好的结果，
+        # 避免为了详情页再开一次 LHM 刷新（那会多 60~90ms）。
+        self.detail.live_source = self.overview
         self.detail.back_requested.connect(lambda: self.navigate("overview"))
-        self.settings_page = SettingsPage()
-        self.settings_page.settings_changed.connect(self._on_settings_changed)
-        self.about_page = AboutPage()
-        self.about_page.open_config_requested.connect(self.open_config)
-        self.about_page.export_diagnostics_requested.connect(self.export_json)
 
+        # 设置页 / 关于页**懒加载**：实测 SettingsPage 构造 268ms、
+        # AboutPage 26ms，而首屏根本用不到它们。延后到第一次点进去再建，
+        # 直接把启动时窗口构造时间从 ~700ms 压到 ~420ms。
+        built_before = getattr(self, "_lazy_built", set())
+        self._lazy_built = set()
+        self.settings_page = None
+        self.about_page = None
         self._pages = {
             "overview": self.overview,
             "detail": self.detail,
-            "settings": self.settings_page,
-            "about": self.about_page,
         }
         self.stack.addWidget(self.overview)
         self.stack.addWidget(self.detail)
-        self.stack.addWidget(self.settings_page)
-        self.stack.addWidget(self.about_page)
+        for key in ("settings", "about"):
+            if key in built_before:  # 主题切换后重建：原来建过的才重建
+                self._ensure_page(key)
 
         if self._result is not None:
             self.overview.set_result(self._result)
@@ -196,6 +216,27 @@ class MainWindow(QMainWindow):
         except Exception:
             return "light"
 
+    def _ensure_page(self, key: str):
+        """按需创建设置页 / 关于页（幂等）。"""
+        existing = self._pages.get(key)
+        if existing is not None:
+            return existing
+        if key == "settings":
+            page = SettingsPage()
+            page.settings_changed.connect(self._on_settings_changed)
+            self.settings_page = page
+        elif key == "about":
+            page = AboutPage()
+            page.open_config_requested.connect(self.open_config)
+            page.export_diagnostics_requested.connect(self.export_json)
+            self.about_page = page
+        else:  # pragma: no cover - 目前只有上面两种懒加载页
+            raise KeyError(key)
+        self._pages[key] = page
+        self._lazy_built.add(key)
+        self.stack.addWidget(page)
+        return page
+
     def _on_settings_changed(self) -> None:
         self.apply_appearance(rebuild=True)
         self.start_collect()
@@ -212,7 +253,7 @@ class MainWindow(QMainWindow):
         if category == "overview":
             self.stack.setCurrentWidget(self.overview)
         elif category in ("settings", "about"):
-            self.stack.setCurrentWidget(self._pages[category])
+            self.stack.setCurrentWidget(self._ensure_page(category))
         else:
             if self._result is None:
                 self.detail.set_category(category)
@@ -332,6 +373,8 @@ class MainWindow(QMainWindow):
             "errors": self._result.errors,
             "warnings": self._result.warnings,
             "timings": self._result.timings,
+            # 读不到温度类传感器时，先看这里的驱动状态（PawnIO 是否安装/运行）
+            "sensor_diagnostics": self._sensor_diagnostics(),
         }
         try:
             with open(path, "w", encoding="utf-8") as file:
@@ -340,6 +383,16 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "导出失败", str(exc))
             return
         self.statusBar().showMessage(f"已导出 {os.path.basename(path)}", 4000)
+
+    @staticmethod
+    def _sensor_diagnostics() -> dict:
+        """驱动/运行时诊断，导出 JSON 时附带，便于远程排查。"""
+        try:
+            from utils.lhm import driver_status
+
+            return driver_status.diagnostics()
+        except Exception:  # pragma: no cover
+            return {}
 
     def copy_summary(self) -> None:
         if self._result is None:

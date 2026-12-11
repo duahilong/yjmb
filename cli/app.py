@@ -116,6 +116,17 @@ def run_cli(argv: list[str]) -> None:
     if args.debug:
         print(f"[DEBUG] 采集类别: {categories or '全部'}", file=sys.stderr)
 
+    # 传感器驱动（CPU 温度/风扇/DIMM）需要 PawnIO；内嵌安装器会静默装上。
+    # CLI 版普通权限，装不上就跳过，温度类字段照样输出（值为空）。
+    try:
+        from utils.lhm import driver_install
+
+        status = driver_install.ensure_installed()
+        if args.debug:
+            print(f"[DEBUG] PawnIO 驱动: {status}", file=sys.stderr)
+    except Exception:
+        pass
+
     # 加载所有 collector 模块（触发注册）
     import collectors
     collectors.load_all()

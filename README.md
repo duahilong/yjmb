@@ -12,6 +12,16 @@
   - 处理器：`46 °C · 1327 RPM · 38 W`（温度 / 风扇 / 功耗）
   - 内存：`30.5 °C · 29.2 °C`（**每根内存条一个 DIMM 温度**，有几根显示几根）
   - 宽度不足时参数折行而非省略；采样只在总览页运行，切页即停
+  - 读不到就说清原因：`0 W · 温度需 PawnIO 驱动` / `需管理员权限` /
+    `内存条无温度传感器`（不编造数值、不甩锅权限）
+  - **每帧只花 6~7ms**：只刷新 CPU/主板/内存，传感器值走骨架缓存
+    （详见 [docs/lhm-performance.md](docs/lhm-performance.md)）
+- **CPU 风扇自动识别**：SuperIO 风扇只按通道编号命名（`Fan #1`…`Fan #N`），
+  程序按「配置覆盖 → 只有一路在转 → 转速波动最大」三档判定哪路是 CPU 风扇，
+  判不出就不显示，不瞎猜（见 [utils/lhm/fan_pick.py](utils/lhm/fan_pick.py)）
+- **零安装的传感器驱动**：EXE 内嵌 PawnIO 官方安装器（3.4MB），
+  首次启动静默安装，装完同一进程内即可读到温度/风扇/DIMM
+- **主板卡片带 BIOS 出厂日期**：`BIOS 5.19（2022-06-17）`，方便判断固件是否该更新
 - **响应式布局**：指标卡 4 ↔ 2 列、左右面板 2 → 1 列按可用宽度自动换行，窄窗口不挤压文字
 - **多设备总览**：多条内存、多张显卡、多张网卡、多块磁盘逐台显示；显示器在详情页展示
 - **Windows 11 GUI**：左侧导航、顶部命令栏、双栏硬件分组、类别详情页、Settings 式设置页
@@ -28,10 +38,10 @@
 | 项目 | 要求 |
 |------|------|
 | Python | ≥ 3.10 |
-| 操作系统 | Windows 10 / 11 (64-bit)，WMI 服务正常 |
-| .NET | **.NET 10 运行时**（LHM 托管库依赖；缺省时 LHM 自动降级为纯 WMI） |
-| 驱动 | 可选：PawnIO 内核驱动（`winget install PawnIO`），CPU 温度/功耗等传感器需要 |
+| .NET | **不需要安装**：走 Windows 自带的 **.NET Framework 4.8**（Win10/11 系统组件），LHM 用 net472 资产。不用内嵌运行时、不用装 .NET 10 |
+| 驱动 | **无需手动安装**：CPU 温度/功耗、主板 SuperIO、DIMM 温度需要 PawnIO 内核驱动，EXE 已内嵌官方安装器，首次启动静默安装（需管理员，manifest 已声明） |
 | 权限 | **GUI 版自动请求管理员权限**（manifest `requireAdministrator`）：CPU 温度、主板传感器、SSD SMART 只有提权后可读。是否弹 UAC 取决于系统策略，见下 |
+| 操作系统 | **Windows 10 1809+ / Windows 11 (64-bit)**，WMI 服务正常（PawnIO 驱动要求 RS5+） |
 | GUI | PySide6 6.5+ |
 
 > **关于提权**：`dist/HWInfo.exe` 双击即请求管理员权限。若系统策略为
@@ -40,7 +50,8 @@
 > 控制台版 `HWInfoCLI.exe` 保持普通权限，方便脚本调用（因此读不到温度类传感器）。
 > 细节见 [docs/lhm-integration.md](docs/lhm-integration.md)。
 
-> LHM 接入细节、字段判定标准与踩过的坑见 [docs/lhm-integration.md](docs/lhm-integration.md)。
+> LHM 接入细节、字段判定标准与踩过的坑见 [docs/lhm-integration.md](docs/lhm-integration.md)；
+> **启动/刷新/采集的耗时构成与优化手段**见 [docs/lhm-performance.md](docs/lhm-performance.md)。
 
 ## 安装
 
@@ -139,11 +150,15 @@ gui:
 
 ```bash
 build\build.bat
-# 产物: dist\HWInfo.exe（单文件 GUI，约 52 MB）
+# 产物: dist\HWInfo.exe（单文件 GUI，约 57 MB）
 ```
 
 打包包含 `data/pci.ids`、应用图标、`config/default.yaml`、
-**`utils/lhm/runtimes/` 下的 9 个 LHM 托管 DLL**。
+**`utils/lhm/runtimes/` 下的 13 个 LHM 托管 DLL（net472 资产）**。
+
+**不打包任何 .NET 运行时**：托管库用 .NET Framework 4.x 资产，由 Windows 自带的
+.NET Framework 4.8 承载。**PawnIO 驱动安装器（3.4MB）内嵌**，首次启动静默安装。
+单文件 EXE 约 60 MB，首次可见约 3.7 秒。
 
 另有控制台变体 `build/hwinfo-cli.spec` → `dist/HWInfoCLI.exe`，
 便于在终端直接跑 `--debug` / `--json` 排查问题。
@@ -205,18 +220,24 @@ collectors/      9 个采集模块
 formatters/      输出格式化（terminal / json）
 utils/           WMI 封装、pci.ids、注册表、PowerShell、格式化、日志
   lhm/           LibreHardwareMonitorLib 接入层（加载/会话/批次/单位换算）
+  lhm/loader.py       运行时选择（默认 .NET Framework，coreclr 可选回退）
+  lhm/session.py      Computer 生命周期、@ref 快照、低开销刷新（refresh_values）
   lhm/gpu_info.py     显卡名称归一与 VEN/DEV 匹配
   lhm/memory_info.py  DIMM 温度提取（过滤 SPD 阈值/分辨率）
-  lhm/runtimes/  LHM 托管 DLL（打包必需）
+  lhm/fan_pick.py     CPU 风扇判定（SuperIO 通道 + 转速波动）
+  lhm/driver_status.py    PawnIO 驱动状态诊断（读注册表，不跑子进程）
+  lhm/driver_install.py   内嵌安装器：检测 → 校验 → 静默安装
+  lhm/runtimes/  LHM 托管 DLL（net472 资产，打包必需）
   subprocess_safe.py  子进程统一入口，禁止弹控制台窗口
   startup_trace.py    启动诊断（默认关闭）
   verify_lhm.py       打包后 LHM 自检入口
 config/          默认配置
 data/pci.ids     PCI ID 离线数据库
 build/           PyInstaller 打包配置（GUI / CLI 两个 spec）
-tools/           诊断脚本（窗口监控、黑框复现实验）
+tools/           诊断脚本（窗口监控、黑框复现实验、性能基准、.NET 运行时打包）
 tests/           单元与 GUI 集成测试
-docs/            需求、设计、GUI 规范、后端优化计划、LHM 接入说明
+docs/            需求、设计、GUI 规范、后端优化计划、LHM 接入说明、性能基准
+assets/pawnio/   PawnIO 驱动安装器（随 EXE 分发，见该目录 README）
 debug.cfg        调试开关（startup_trace=1 启用启动诊断）
 prototypes/      GUI 视觉原型与草图（不参与打包）
 ```
@@ -224,6 +245,7 @@ prototypes/      GUI 视觉原型与草图（不参与打包）
 ## 设计文档
 
 - [LibreHardwareMonitorLib 接入说明](docs/lhm-integration.md)
+- [**LHM 性能与运行时基准**](docs/lhm-performance.md)（刷新成本拆解、启动打点、优化手段）
 - [总览实时监控卡与响应式布局](docs/overview-live-cards.md)
 - [Windows 11 GUI 设计规范](docs/GUI设计规范-Windows11.md)
 - [高保真草图与网页预览](prototypes/windows11/README.md)

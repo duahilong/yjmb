@@ -16,7 +16,12 @@ a = Analysis(
         (os.path.join(_ROOT, 'data', 'pci.ids'), 'data'),
         (os.path.join(_ROOT, 'config', 'default.yaml'), 'config'),
         (os.path.join(_ROOT, 'utils', 'lhm', 'runtimes'), 'utils/lhm/runtimes'),
-    ],
+        (os.path.join(_ROOT, 'assets', 'pawnio', 'PawnIO_setup.exe'), 'assets/pawnio'),
+    ] + (
+        [(os.path.join(_ROOT, 'build', 'dotnet-bundle'), 'dotnet')]
+        if (os.environ.get('HWINFO_BUNDLE_DOTNET') == '1'
+            and os.path.isdir(os.path.join(_ROOT, 'build', 'dotnet-bundle'))) else []
+    ),
     hiddenimports=[
         'wmi',
         'pythoncom',

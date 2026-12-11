@@ -5,17 +5,35 @@ import os
 
 _ROOT = os.path.normpath(os.path.join(SPECPATH, ".."))
 
+# 默认用 **.NET Framework 4.x（netfx）** 加载 LHM 的 net472 资产 ——
+# .NET Framework 4.8 是 Windows 10/11 自带组件，用户机器不用装任何东西，
+# 也不需要把这 90 多 MB 运行时打进 EXE。
+#
+# 只有在需要「完全不依赖 .NET Framework」时才设 HWINFO_BUNDLE_DOTNET=1：
+# 那会把 tools/make_dotnet_bundle.py 生成的 .NET 10 运行时一起打包（EXE +40MB，
+# 启动多 1 秒左右），并配合 HWINFO_DOTNET_RUNTIME=coreclr 使用。
+_DOTNET_BUNDLE = os.path.join(_ROOT, 'build', 'dotnet-bundle')
+_WITH_DOTNET = os.environ.get('HWINFO_BUNDLE_DOTNET') == '1'
+
+_datas = [
+    (os.path.join(_ROOT, 'data', 'pci.ids'), 'data'),
+    (os.path.join(_ROOT, 'assets', 'hwinfo.ico'), 'assets'),
+    # PawnIO 驱动安装器：用户机器不装任何东西，首次启动静默安装
+    # （许可证允许原样分发；哈希在 utils/lhm/driver_install.py 里固定）
+    (os.path.join(_ROOT, 'assets', 'pawnio', 'PawnIO_setup.exe'), 'assets/pawnio'),
+    (os.path.join(_ROOT, 'config', 'default.yaml'), 'config'),
+    # LHM 托管 DLL：必须整体平铺到 utils/lhm/runtimes，缺一个都会加载失败
+    (os.path.join(_ROOT, 'utils', 'lhm', 'runtimes'), 'utils/lhm/runtimes'),
+]
+if _WITH_DOTNET and os.path.isdir(_DOTNET_BUNDLE):
+    _datas.append((_DOTNET_BUNDLE, 'dotnet'))
+
+
 a = Analysis(
     [os.path.join(_ROOT, 'main.py')],
     pathex=[_ROOT],
     binaries=[],
-    datas=[
-        (os.path.join(_ROOT, 'data', 'pci.ids'), 'data'),
-        (os.path.join(_ROOT, 'assets', 'hwinfo.ico'), 'assets'),
-        (os.path.join(_ROOT, 'config', 'default.yaml'), 'config'),
-        # LHM 托管 DLL：必须整体平铺到 utils/lhm/runtimes，缺一个都会加载失败
-        (os.path.join(_ROOT, 'utils', 'lhm', 'runtimes'), 'utils/lhm/runtimes'),
-    ],
+    datas=_datas,
     hiddenimports=[
         'wmi',
         'pythoncom',
@@ -26,6 +44,11 @@ a = Analysis(
         'utils.lhm.units',
         'utils.lhm.sensor_types',
         'utils.lhm.provider',
+        'utils.lhm.fan_pick',
+        'utils.lhm.driver_status',
+        'utils.lhm.driver_install',
+        'utils.lhm.memory_info',
+        'utils.lhm.gpu_info',
         'utils.verify_lhm',
         'utils.subprocess_safe',
         'collectors.os_info',

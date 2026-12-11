@@ -48,3 +48,10 @@ prototypes/showcase/
 
 # 测试
 .pytest_cache/
+
+# 随 EXE 分发的 .NET 运行时（由 tools/make_dotnet_bundle.py 生成，不进仓库）
+build/dotnet-bundle/
+
+# 驱动安装器是三方二进制（原样分发），体积 3.4MB，需要时从上游下载到 assets/pawnio/
+# 若希望仓库自带，把下面这行删掉即可
+# assets/pawnio/PawnIO_setup.exe

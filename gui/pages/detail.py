@@ -286,9 +286,25 @@ class CategoryDetailPage(QWidget):
 
     def _render_scalar(self, data: dict) -> None:
         self._add_metrics(self._scalar_metrics(data))
+        # 主板：SuperIO 上的风扇转速 / 温度是实时数据（由总览页的采样线程推送），
+        # 只取已经算好的行，不在详情页重新触发一次 LHM 刷新。
+        if self._category == "motherboard":
+            live_rows = self._live_rows()
+            if live_rows:
+                self._body_layout.addWidget(PropertyGroup("实时传感器", live_rows))
         rows = self._property_rows(data, self._category)
         if rows:
             self._body_layout.addWidget(PropertyGroup("详细信息", rows))
+
+    def _live_rows(self) -> list[tuple[str, str]]:
+        """从总览页拿到最近的实时传感器行（没有就返回空）。"""
+        page = getattr(self, "live_source", None)
+        if page is None:
+            return []
+        try:
+            return list(page.live_board_rows())
+        except Exception:  # pragma: no cover - 实时页不可用时安静退化成静态视图
+            return []
 
     def _render_memory(self, data: dict) -> None:
         self._add_metrics(self._scalar_metrics(data))

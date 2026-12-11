@@ -127,10 +127,39 @@ def test_cpu_subtitle_without_sensors_explains_permission():
     from gui.pages.overview import OverviewPage
 
     page = OverviewPage()
+    page._live_is_admin = False
     assert "管理员" in page._cpu_live_subtitle(10.0)
 
     page._live_sensor_error = "传感器不可用"
     assert page._cpu_live_subtitle(10.0) == "传感器不可用"
+
+
+def test_cpu_subtitle_only_power_says_why_temp_missing():
+    """对照机现象：只读到 0 W、没有温度/风扇 → 必须指出缺驱动，别只显示 0 W。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._live_power = 0.0
+    page._live_temp = None
+    page._live_is_admin = True
+    page._live_sensor_hint = "温度需 PawnIO 驱动"
+    assert "PawnIO" in page._cpu_live_subtitle(14.0)
+
+    page._live_is_admin = False
+    assert "管理员" in page._cpu_live_subtitle(14.0)
+
+
+def test_cpu_subtitle_uses_generic_hint_when_driver_present():
+    """驱动装了但温度仍读不到 → 不能再说缺驱动。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._live_power = 0.0
+    page._live_is_admin = True
+    page._live_sensor_hint = "温度传感器不可读"
+    subtitle = page._cpu_live_subtitle(14.0)
+    assert "PawnIO" not in subtitle
+    assert "不可读" in subtitle
 
 
 def test_on_live_cpu_updates_card_and_history():

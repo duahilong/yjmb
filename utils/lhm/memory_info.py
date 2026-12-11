@@ -17,7 +17,35 @@ import re
 _DIMM_RE = re.compile(r"^DIMM\s*#?\s*(\d+)$", re.IGNORECASE)
 
 # 这些名字里带 Temperature 但不是读数
-_NOT_A_READING = ("limit", "resolution", "threshold")
+_NOT_A_READING = (
+    "limit", "resolution", "threshold",
+    # SPD 里的描述性条目（如 "Temperature Sensor Resolution"）
+    "sensor",
+)
+
+# 占用/容量类节点，不是内存条
+_AGGREGATE_NODES = ("total memory", "virtual memory")
+
+
+def _is_dimm_node(node: dict) -> bool:
+    """是否是一根内存条的节点（LHM 用型号命名，如 ``Golden Empire - ... (#0)``）。"""
+    name = (node.get("name") or "").strip().lower()
+    if not name:
+        return False
+    return not any(aggregate in name for aggregate in _AGGREGATE_NODES)
+
+
+def count_dimm_nodes(snapshot) -> int:
+    """SPD 里认识的内存条数量（不要求它有温度传感器）。
+
+    用来区分两种「没有温度」：
+
+    - 条数 > 0 但温度为空 → 内存条本身没装热敏电阻（台式机 UDIMM 常见）
+    - 条数为 0 → 多半是没权限（SPD 走 SMBus，需要管理员）
+    """
+    if snapshot is None or not getattr(snapshot, "available", False):
+        return 0
+    return sum(1 for node in snapshot.nodes("memory") if _is_dimm_node(node))
 
 
 def is_dimm_temperature(name: str) -> bool:
@@ -39,6 +67,8 @@ def extract_dimm_temps(snapshot) -> list[dict]:
 
     found = []
     for node in snapshot.nodes("memory"):
+        if not _is_dimm_node(node):
+            continue
         temps = []
         for sensor in node.get("sensors") or ():
             if sensor.get("type") != "Temperature":
@@ -76,3 +106,24 @@ def extract_memory_load(snapshot) -> float | None:
                 if value is not None:
                     return round(float(value), 1)
     return None
+
+
+def has_dimm_temperature_sensor(snapshot) -> bool:
+    """内存条节点里**是否存在** DIMM 温度传感器（不管值读不读得到）。
+
+    用来区分两类"没有温度"：
+
+    - 存在传感器但值为 None → 没权限 / 缺 PawnIO 驱动；
+    - 根本不存在这个传感器 → 内存条没有热敏电阻（台式机 UDIMM 常态）。
+    """
+    if snapshot is None or not getattr(snapshot, "available", False):
+        return False
+    for node in snapshot.nodes("memory"):
+        if not _is_dimm_node(node):
+            continue
+        for sensor in node.get("sensors") or ():
+            if sensor.get("type") != "Temperature":
+                continue
+            if is_dimm_temperature(sensor.get("name") or ""):
+                return True
+    return False
