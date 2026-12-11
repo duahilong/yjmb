@@ -11,4 +11,3 @@ def load_all():
     from collectors import storage      # noqa: F401
     from collectors import network      # noqa: F401
     from collectors import audio        # noqa: F401
-    from collectors import monitor      # noqa: F401

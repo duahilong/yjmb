@@ -26,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
         "categories",
         nargs="*",
         default=["all"],
-        help="要显示的硬件类别 (cpu/gpu/memory/storage/network/audio/monitor/os/motherboard/all)",
+        help="要显示的硬件类别 (cpu/gpu/memory/storage/network/audio/os/motherboard/all)",
     )
 
     # 可选参数

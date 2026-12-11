@@ -30,7 +30,6 @@ def get_wmi(namespace: str = _DEFAULT_NAMESPACE):
     """获取当前线程指定命名空间的 WMI 连接（线程本地缓存）。
 
     默认 root\\cimv2；其他常用命名空间：
-    - root\\wmi（显示器 EDID 等）
     - root\\Microsoft\\Windows\\Storage（MSFT_PhysicalDisk 等）
     """
     conns = _connections()
@@ -51,11 +50,6 @@ def get_wmi(namespace: str = _DEFAULT_NAMESPACE):
 def get_wmi_namespace(namespace: str):
     """按命名空间获取 WMI 连接（get_wmi 的显式别名，便于调用方阅读）。"""
     return get_wmi(namespace)
-
-
-def get_wmi_root():
-    """获取当前线程的 root\\wmi WMI 连接（用于显示器等）"""
-    return get_wmi("root\\wmi")
 
 
 def cleanup_com():

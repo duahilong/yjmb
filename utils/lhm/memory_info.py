@@ -57,8 +57,17 @@ def is_dimm_temperature(name: str) -> bool:
     return bool(_DIMM_RE.match(text))
 
 
+def _dimm_index(name: str) -> int:
+    """``DIMM #2`` → 2；解析不出来按 999 排到最后。"""
+    match = _DIMM_RE.match((name or "").strip())
+    return int(match.group(1)) if match else 999
+
+
 def extract_dimm_temps(snapshot) -> list[dict]:
-    """按内存条顺序返回 ``[{"name": "DIMM #0", "value": 30.5}]``。
+    """按内存条顺序返回 ``[{"name","value","index","node"}]``。
+
+    - ``index``：DIMM 编号（``DIMM #2`` → 2），界面据此排序 / 标通道；
+    - ``node``：LHM 里这根内存条的节点名（如 ``Golden Empire - ... (#0)``）。
 
     读不到温度的内存条不会出现在结果里；一根都没有就返回空列表。
     """
@@ -78,18 +87,19 @@ def extract_dimm_temps(snapshot) -> list[dict]:
             value = sensor.get("value")
             if value is None:
                 continue
-            temps.append({"name": (sensor.get("name") or "").strip(), "value": float(value)})
+            temps.append({
+                "name": (sensor.get("name") or "").strip(),
+                "value": float(value),
+                "index": _dimm_index(sensor.get("name") or ""),
+                "node": (node.get("name") or "").strip(),
+            })
         if temps:
             # 同一条内存条一般只有一个读数；万一多个，按名字排序取全部
             temps.sort(key=lambda item: item["name"])
             found.extend(temps)
 
     # 按 DIMM 编号排序，保证卡片上顺序稳定（DIMM #0 在左，#2 在后）
-    def _index(item):
-        match = _DIMM_RE.match(item["name"])
-        return int(match.group(1)) if match else 999
-
-    found.sort(key=_index)
+    found.sort(key=lambda item: item["index"])
     return found
 
 

@@ -14,7 +14,6 @@ LIST_FIELD = {
     "storage": "磁盘列表",
     "network": "网卡列表",
     "audio": "音频设备列表",
-    "monitor": "显示器列表",
 }
 
 # 列表型类别（用于详情页选择模板）

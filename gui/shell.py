@@ -20,7 +20,6 @@ NAV_ITEMS = [
     ("storage", "存储", "storage"),
     ("network", "网络", "network"),
     ("audio", "音频", "audio"),
-    ("monitor", "显示器", "monitor"),
 ]
 
 
@@ -31,7 +30,10 @@ class NavigationPane(QWidget):
         super().__init__(parent)
         self.setObjectName("navPane")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(theme.sp(184))
+        # 左侧导航宽度：再收窄一档（0.9.3，184 → 148）。
+        # 下限来自 QSS：列表内边距 6 + 条目左右内边距 12×2 + 图标 18 + 文字，
+        # 四个汉字的「操作系统」约 106px，148 仍留有余量。
+        self.setFixedWidth(theme.sp(148))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)

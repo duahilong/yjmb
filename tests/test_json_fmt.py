@@ -74,15 +74,15 @@ class TestJsonFormatter:
         """输出应按 ORDER_MAP 排序"""
         result = CollectResult(
             data={
-                "monitor": {"型号": "test"},
+                "audio": {"型号": "test"},
                 "cpu": {"名称": "test"},
                 "os": {"系统名称": "test"},
             },
             elapsed_seconds=0.1,
         )
         output = formatter.render(result)
-        # os 应在 cpu 前面，cpu 应在 monitor 前面
+        # os 应在 cpu 前面，cpu 应在 audio 前面
         os_pos = output.index('"os"')
         cpu_pos = output.index('"cpu"')
-        mon_pos = output.index('"monitor"')
+        mon_pos = output.index('"audio"')
         assert os_pos < cpu_pos < mon_pos

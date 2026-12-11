@@ -313,6 +313,12 @@ class LhmSession:
                     # Accept 会改写传感器的 Min/Max（以及可能增删传感器），
                     # 骨架缓存必须作废，否则快速路径会把旧的 min/max 一直带下去。
                     self._sensor_meta.pop(ident, None)
+                    # 关键：选中的节点**必须连同子硬件一起 Update**。
+                    # 主板下的 SuperIO（风扇转速 / 温度）就是子硬件，LHM 的
+                    # ``hw.Update()`` 不保证会递归更新它 —— 只更新父节点的话
+                    # 风扇转速会一直是旧值，波动判定（fan_pick）就永远得不出结论。
+                    for sub in _iter_sub_hardware(hw):
+                        self._update_sub_tree(sub, now)
                     continue
                 # 未选中的：递归进去看子硬件（例如主板下的 SuperIO）
                 for sub in _iter_sub_hardware(hw):
@@ -329,6 +335,23 @@ class LhmSession:
                             pass
                         self._updated_at[sident] = now
                         self._sensor_meta.pop(sident, None)
+                        for nested in _iter_sub_hardware(sub):
+                            self._update_sub_tree(nested, now)
+
+    def _update_sub_tree(self, node, when: float) -> None:
+        """递归 Update 一棵子硬件子树，并作废它们的骨架缓存。"""
+        try:
+            ident = str(node.Identifier)
+        except Exception:
+            return
+        try:
+            node.Update()
+        except Exception:
+            pass
+        self._updated_at[ident] = when
+        self._sensor_meta.pop(ident, None)
+        for nested in _iter_sub_hardware(node):
+            self._update_sub_tree(nested, when)
 
     def refresh_values_for(self, categories, max_age_s: float | None = 1.0):
         """只刷新指定类别的硬件（按 LHM 的 ``HardwareType`` 映射到类别）。

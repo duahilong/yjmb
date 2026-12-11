@@ -227,8 +227,6 @@ class CategoryDetailPage(QWidget):
             detail = values.field_value("状态", device.get("状态"))
         elif category == "audio":
             detail = values.field_value("位置", device.get("位置"))
-        elif category == "monitor":
-            detail = values.field_value("分辨率", device.get("分辨率"))
         else:
             detail = ""
         return cls._join_values(name, detail)
@@ -414,7 +412,6 @@ class CategoryDetailPage(QWidget):
             "storage": [("storage", "容量"), ("layers", "已使用"), ("gauge", "使用率")],
             "network": [("network", "连接速率"), ("activity", "状态"), ("wifi", "IPv4")],
             "audio": [("audio", "状态"), ("box", "位置"), ("chip", "厂商")],
-            "monitor": [("monitor", "分辨率"), ("refresh", "刷新率"), ("clock", "制造年份")],
         }.get(category, [("info", "设备"), ("layers", "属性"), ("activity", "状态")])
 
     def _scalar_metrics(self, data: dict) -> list[MetricCard]:
@@ -534,15 +531,6 @@ class CategoryDetailPage(QWidget):
                  "subtitle": values.field_value("厂商", device.get("厂商"))},
                 {"value": values.field_value("厂商", device.get("厂商")),
                  "subtitle": values.field_value("名称", device.get("名称"))},
-            ]
-        if category == "monitor":
-            return [
-                {"value": values.field_value("分辨率", device.get("分辨率")),
-                 "subtitle": values.field_value("状态", device.get("状态"))},
-                {"value": values.field_value("刷新率_Hz", device.get("刷新率_Hz")),
-                 "subtitle": values.field_value("连接方式", device.get("连接方式"))},
-                {"value": values.field_value("制造年份", device.get("制造年份")),
-                 "subtitle": values.field_value("制造周", device.get("制造周"))},
             ]
         return [
             {"value": values.MISSING, "subtitle": ""},

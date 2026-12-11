@@ -10,7 +10,6 @@ display:
   storage: true
   network: true
   audio: true
-  monitor: true
 
 # 输出设置
 output:
@@ -40,8 +39,10 @@ lhm:
   # memory 组读 DIMM SPD 要 4.6 秒，默认不在这里开，见 memory_spd。
   sensor_groups:
     - gpu
-  # DIMM SPD（时序/温度）很慢，默认关闭；需要时在传感器页按需加载
-  memory_spd: false
+  # DIMM SPD（时序/温度）：总览内存卡要显示每根内存条的温度，所以默认 true。
+  # 采样线程会**先**只开 cpu + motherboard 出首帧温度，再补开 memory 组
+  # （Open 要 4.6s），所以不会拖慢首帧；设 false 则永远不开，内存卡不显示温度。
+  memory_spd: true
   open_timeout: 15   # 首次打开 Computer 的软超时提示阈值（秒）
 
 # CPU 风扇通道覆盖（可选）

@@ -127,6 +127,7 @@ def test_cpu_subtitle_without_sensors_explains_permission():
     from gui.pages.overview import OverviewPage
 
     page = OverviewPage()
+    page._live_sensors_seen = True   # 已收到过读数，才谈"读不到"
     page._live_is_admin = False
     assert "管理员" in page._cpu_live_subtitle(10.0)
 
@@ -139,6 +140,7 @@ def test_cpu_subtitle_only_power_says_why_temp_missing():
     from gui.pages.overview import OverviewPage
 
     page = OverviewPage()
+    page._live_sensors_seen = True
     page._live_power = 0.0
     page._live_temp = None
     page._live_is_admin = True
@@ -154,6 +156,7 @@ def test_cpu_subtitle_uses_generic_hint_when_driver_present():
     from gui.pages.overview import OverviewPage
 
     page = OverviewPage()
+    page._live_sensors_seen = True
     page._live_power = 0.0
     page._live_is_admin = True
     page._live_sensor_hint = "温度传感器不可读"

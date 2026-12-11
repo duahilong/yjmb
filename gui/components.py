@@ -113,6 +113,94 @@ class Sparkline(QWidget):
         painter.end()
 
 
+class DualSparkline(QWidget):
+    """双序列折线图：读 / 写两条曲线共用一个自适应纵轴（0.9.4，存储卡片用）。
+
+    - 纵轴取**两条曲线的最大值**，所以能一眼看出谁大；不画刻度（卡片太矮）。
+    - 读用强调色（蓝），写用警示色（橙/黄），右上角画两个小色点 + 「读」「写」图例。
+    - 单位是字节/秒，量级跨度大（0 ~ 几 GB/s），所以按 max 归一化而不是按 100%。
+    """
+
+    def __init__(self, points: int = 60, parent: QWidget | None = None,
+                 labels: tuple[str, str] = ("读", "写")):
+        super().__init__(parent)
+        self._points = max(2, int(points))
+        self._series: list[list[float]] = [[], []]
+        self._labels = labels
+        self.setMinimumHeight(theme.sp(38))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_series(self, first, second) -> None:
+        self._series = [
+            [max(0.0, float(v)) for v in (first or [])][-self._points:],
+            [max(0.0, float(v)) for v in (second or [])][-self._points:],
+        ]
+        self.update()
+
+    def colors(self) -> tuple[QColor, QColor]:
+        return QColor(theme.P["accent"]), QColor(theme.P["warn"])
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        width = max(1, self.width())
+        height = max(1, self.height())
+        read_color, write_color = self.colors()
+
+        faint = QColor(theme.P["line"])
+        painter.setPen(QPen(faint, 1))
+        painter.drawLine(0, 1, width, 1)
+
+        # 图例占顶部一条，曲线画在它下面，避免图例压在曲线上
+        legend_h = theme.sp(14)
+        top = min(legend_h, max(2, height // 3))
+        plot_h = max(2, height - top - 2)
+
+        # 两条序列按**较短的那条**对齐右端，保证同一时刻的点在同一 x 上
+        count = min(len(self._series[0]), len(self._series[1]))
+        peak = 0.0
+        for series in self._series:
+            for value in series[-count:] if count else []:
+                peak = max(peak, value)
+
+        for series, color in ((self._series[0], read_color), (self._series[1], write_color)):
+            points = series[-count:] if count else []
+            if len(points) < 2 or peak <= 0.0:
+                continue
+            step = width / (self._points - 1)
+            offset = (self._points - len(points)) * step
+            path = QPainterPath()
+            for index, value in enumerate(points):
+                x = offset + index * step
+                y = top + plot_h - (value / peak) * plot_h
+                if index == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(color, 2))
+            painter.drawPath(path)
+
+        # 图例：顶部右侧两个色点 + 文字，muted 颜色，不抢曲线
+        font = painter.font()
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 2))
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        x = width - theme.sp(4)
+        y = max(theme.sp(9), top - theme.sp(2))
+        for label, color in ((self._labels[1], write_color), (self._labels[0], read_color)):
+            x -= metrics.horizontalAdvance(label)
+            painter.setPen(QColor(theme.P["faint"]))
+            painter.drawText(x, y, label)
+            x -= theme.sp(10)
+            painter.setPen(QPen(color, 3))
+            painter.drawLine(x, y - 3, x + theme.sp(8), y - 3)
+            x -= theme.sp(4)
+        painter.end()
+
+
 class ResponsiveGrid(QWidget):
     """按可用宽度自动决定列数的栅格容器。
 
@@ -125,6 +213,7 @@ class ResponsiveGrid(QWidget):
 
     def __init__(self, min_item_width: int, max_columns: int = 4,
                  gap: int | None = None, even_columns: bool = False,
+                 fixed_columns: int | None = None,
                  parent: QWidget | None = None):
         super().__init__(parent)
         self._min_item = max(120, int(min_item_width))
@@ -132,6 +221,9 @@ class ResponsiveGrid(QWidget):
         self._gap = theme.sp(12) if gap is None else gap
         # 只在能整除的列数间切换：4 张卡宁可 2×2，也不要 3+1 那种残缺行
         self._even_columns = bool(even_columns)
+        # 固定列数：给「永远一行 N 列」用的，宽度再窄也不折行
+        # （子控件自己的最小宽度必须留够，否则会被挤出可视区）
+        self._fixed_columns = max(1, int(fixed_columns)) if fixed_columns else None
         self._items: list[QWidget] = []
         self._columns = 0
 
@@ -160,6 +252,8 @@ class ResponsiveGrid(QWidget):
     def _target_columns(self, width: int) -> int:
         if not self._items:
             return 1
+        if self._fixed_columns:
+            return min(self._fixed_columns, len(self._items))
         usable = max(1, width)
         fit = (usable + self._gap) // (self._min_item + self._gap)
         limit = max(1, min(self._max_columns, len(self._items), int(fit)))
@@ -194,14 +288,16 @@ class MetricCard(Card):
     def __init__(self, icon: str, title: str, value: str, subtitle: str = "",
                  parent: QWidget | None = None, progress: float | None = None,
                  progress_label: str = "", chart: bool = False,
-                 meta_in_header: bool = False):
+                 meta_in_header: bool = False, dual_chart: bool = False):
         super().__init__(parent)
         self._layout.setContentsMargins(theme.sp(14), theme.sp(8), theme.sp(14), theme.sp(8))
         self._layout.setSpacing(theme.sp(4))
         self.setFixedHeight(theme.sp(152))
         # 四张卡共用同一个最小宽度：栅格按 stretch 均分，最小宽度不一致就会
         # 出现"内容多的那张更宽、且压不下去"的情况。
-        self.setMinimumWidth(theme.sp(190))
+        # 160 是「永远一行四列」的硬约束：窗口最小宽 960 时单卡只有约 182px，
+        # 最小宽超过它卡片就会被挤出可视区（0.9.3）。
+        self.setMinimumWidth(theme.sp(160))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self.value_label = QLabel(value)
@@ -224,7 +320,8 @@ class MetricCard(Card):
         self._top.addWidget(self._title_label)
 
         # 只有图表模式才考虑把参数放标题行；普通卡片保持"标题 / 数值 / 副标题"。
-        self._meta_in_header = bool(chart and meta_in_header)
+        # 双曲线（存储卡）同样要把参数放右上角，所以条件里带上 dual_chart。
+        self._meta_in_header = bool((chart or dual_chart) and meta_in_header)
 
         if self._meta_in_header:
             # 参数放标题行右侧：宽度够就单行，不够就折成两行，
@@ -250,10 +347,17 @@ class MetricCard(Card):
 
         self.progress: QProgressBar | None = None
         self.progress_label = QLabel(progress_label)
+        self.progress_label.setParent(self)  # 没父控件的 QLabel 一 show 就是独立顶层窗口
         self.progress_label.setObjectName("muted")
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.chart: Sparkline | None = None
-        if chart:
+        self.dual_chart: DualSparkline | None = None
+        if dual_chart:
+            # 存储卡片：读 / 写两条曲线共用自适应纵轴
+            self.dual_chart = DualSparkline()
+            self.layout().addWidget(self.dual_chart, 1)
+            self.progress_label.hide()
+        elif chart:
             # 图表模式不再堆进度条：这块高度给曲线
             self.chart = Sparkline(fill_height=True)
             self.layout().addWidget(self.chart, 1)
@@ -270,7 +374,7 @@ class MetricCard(Card):
             self.progress_label.hide()
 
     def set_data(self, value: str, subtitle: str = "", progress: float | None = None,
-                 progress_label: str = "", history=None) -> None:
+                 progress_label: str = "", history=None, history2=None) -> None:
         self.value_label.setText(value)
         literal = self.subtitle_label.text()
         self.subtitle_label.setText(subtitle)
@@ -280,7 +384,10 @@ class MetricCard(Card):
             self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
         if self.chart is not None and history is not None:
             self.chart.set_values(history)
-        if progress_label:
+        if self.dual_chart is not None and history is not None:
+            self.dual_chart.set_series(history, history2 or [])
+        # 双曲线卡片没有进度条：progress_label 也不该被显示出来
+        if progress_label and self.progress is not None and self.dual_chart is None:
             self.progress_label.setText(progress_label)
             self.progress_label.show()
         elif self.progress is None:

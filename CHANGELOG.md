@@ -1,5 +1,139 @@
 # Changelog
 
+## [0.9.3] - 2026-12-11
+
+### Removed
+
+- **彻底移除「显示器」类别**（采集 + 显示 + 配置）：
+  - 删除 `collectors/monitor.py` 与其在 `collectors/__init__.py` 的注册；
+  - 删除只有显示器在用的 `utils/wmi_helper.get_wmi_root()`（`root\wmi` EDID 查询）；
+  - `core/constants.py` 的排序权重 / 类别名 / brief 字段、`gui/shell.py` 导航项、
+    `gui/values.py` 列表字段、`gui/board.py` 分类与分组块、`gui/pages/overview.py`
+    与 `gui/pages/detail.py` 的显示器分支、`gui/pages/settings.py` 采集类别开关、
+    `cli/app.py` 帮助文本、`config/default.yaml` 的 `display.monitor` 全部清掉；
+  - 保留 `gui/icons.py` 的 `monitor` **图标**——设置页「外观」导航项在用它，
+    它是图标名不是类别。
+  - 采集类别从 9 类变 8 类；README、`docs/需求文档.md`、`docs/设计文档.md`、
+    `docs/后端优化计划.md`、`docs/GUI设计规范-Windows11.md` 已同步清理显示器内容；
+    `docs/overview-live-cards.md` 补了显卡/存储实时卡片一节。
+
+### Performance
+
+- **传感器读数不再等整轮静态采集**（原来要等 3~4 秒采集结束才开 LHM，5~10 秒才出齐）：
+  - 启动时**立刻**开实时传感器会话，静态采集的 LHM 批次改为
+    `lhm_sensors=False`（只读 SMBIOS、不碰驱动句柄），两个 Computer 可以共存；
+  - 手动「刷新」仍走"停实时 + 带传感器采集"，保证静态数据完整。
+  - 离屏实测（非管理员环境）：`sensors_ready` 与显卡读数在 **0.87 秒**就到
+    （之前要等采集结束）。DIMM 温度仍需补开 memory 组（DIMM SPD Open 约 4.6s），
+    属于硬件开销，会晚几秒出现。
+
+### Changed
+
+- **四张指标卡首屏不再显示静态文本**：显卡卡不再先显示「11.0 GB · NVIDIA … 独显」、
+  存储卡不再先显示「1.59 TB · 3 块磁盘 · 已用 …」，读数没到之前统一显示
+  `—` / 「正在读取传感器…」，到了就直接是传感器信息（0.9.4）。
+  副标题在**还没收到过任何传感器读数**时也显示「正在读取传感器…」，
+  不再一上来就写「温度传感器不可读」误导人。
+- **左侧导航栏再收窄一档**：`184px → 148px`（`gui/shell.py`）。
+  下限来自 QSS：列表内边距 6 + 条目左右内边距 12×2 + 图标 18 + 文字，
+  四个汉字的「操作系统」约 106px，148 仍有余量；离屏渲染确认文字未被截断。
+- **默认打开宽度缩小四分之一**：`1440 → 1080`（`gui/main_window.py`
+  的 `_apply_default_geometry()`），高度不变（900）。仍受可用工作区约束：
+  `min(1080, max(960, 可用宽 - 80))`，窄屏不会超出屏幕。
+- **指标卡永远一行四列**（窗口拉到最小 960×640 也不折行）：
+  - `ResponsiveGrid` 新增 `fixed_columns` 参数（`gui/components.py`），给了就固定列数，
+    宽度再窄也不折行；`min_item_width` 在该模式下不参与列数计算。
+  - `gui/pages/overview.py` 的指标卡栅格改用 `fixed_columns=4`。
+  - `MetricCard` 最小宽 `sp(190)` → `sp(160)`：窗口最小宽 960 时内容区实测 764px，
+    单卡只有 `(764 - 3×12) / 4 ≈ 182px`，最小宽超过它卡片会被挤出可视区。
+  - 实测（真实文案）：960 → 四列、卡宽 182；1080 → 212；1440 → 302。
+    卡片内部布局最小高度 88~113px < 固定高 152px，**不会裁切**，窄宽下文字折行。
+
+### Fixed
+
+- **存储卡温度没进右上角、曲线两条线错位**（0.9.4）：`MetricCard._meta_in_header`
+  的条件只认 `chart`，双曲线卡片（`dual_chart`）被判成"普通卡片"，温度掉到数值
+  下面；现在条件带上 `dual_chart`。另外读 / 写历史**必须等长**（读不到补 0），
+  否则两条线横坐标错位、看着像"另一条没数据"；`DualSparkline` 也改成按较短的
+  序列对齐右端，并把图例挪到曲线区上方不压线。
+- **存储卡片上方飘出一个独立小窗口**（0.9.4 引入）：`MetricCard` 的
+  `progress_label` 创建时没有父控件，双曲线卡片不走进度条分支、它又没被加进
+  布局，于是 `set_data(progress_label=...)` 一 `show()` 就成了**独立顶层窗口**。
+  现在创建时 `setParent(self)`，并且双曲线卡片不再显示它。新增回归测试。
+- **补开 memory/storage 组失败会让 CPU/GPU 的温度风扇一起消失**：
+  `_reopen_with_memory()` 原来重开失败就把 `_session` 留成 `None`，所有实时
+  读数全灭。现在**逐级降级**重开（全部组 → memory → storage → 基础组），
+  任何一级成功就继续用；首帧会话也不再带 `storage`（避免它拖慢或搞挂 Open）。
+- **点「刷新」后处理器/内存卡片一直「暂无数据」**（0.9.3 引入的竞态）：
+  刷新时采样线程会被 `stop()`，但它可能正卡在「补开 memory 组」里
+  （DIMM SPD Open 约 4.6s），而 `stop()` 原来只等 3 秒 → 线程没真正结束，
+  采集完成后的 `start()` 被 Qt **静默忽略** → 之后再没有实时采样，卡片停在
+  「暂无数据」。修法三处：
+  - `stop()` 等待上限 3s → 8s；`start_live_cpu()` 在「已被要求停止但仍在运行」
+    时先 `wait()` 到真正结束再 `start()`；
+  - `_reopen_with_memory()` 开头检查中断标志，已在收尾就不再开新 Computer；
+  - `MainWindow` 在采集结束后 1.2 秒做一次幂等补启动（`_ensure_live_running`），
+    并在 `closeEvent` 里置 `_closing`，防止延时回调把关窗后的线程拉起来。
+- **总览 CPU 卡片不显示风扇转速**：按类别刷新时只 `Update()` 命中的父节点，
+  **没有更新它的子硬件** —— 主板下的 SuperIO（风扇转速 / SuperIO 温度）正是子硬件，
+  于是转速一直是旧值，`fan_pick` 的波动判定永远得不出结论（CV 恒为 0）。
+  现在 `refresh_hardware()` 选中节点后会递归 `Update()` 整棵子树并作废其骨架缓存。
+  新增回归测试（回退修复即失败）。
+- **总览内存卡片不显示 DIMM 温度**：0.8.0 为了首帧速度把 `lhm.memory_spd`
+  默认关掉了，内存卡副标题按设计留空（README 却仍在宣传 DIMM 温度）。
+  现在默认 `true`，并且**采样线程先只开 `cpu + motherboard` 出首帧温度，
+  首帧之后才补开 `memory` 组**（DIMM SPD Open 约 4.6s）——首帧速度不受影响，
+  内存温度几秒后出现。设 `memory_spd: false` 才是彻底不开。
+
+### Added
+
+- **存储卡片改成实时**（新模块 `utils/lhm/storage_live.py`）：
+  - 大数字 = 这块盘的**空间占用率**（`Load` / `Used Space`），与其他三张卡的
+    「占用%」语义一致；LHM 读不到时用静态采集里 C: 盘分区的已用/总计兜底；
+  - 底部**读 / 写双曲线**（`Throughput` / `Read Rate` 与 `Write Rate`），共用一个
+    自适应纵轴（取两条曲线的最大值），读用强调色、写用警示色，右上角带
+    `读` / `写` 图例（新组件 `DualSparkline`）；
+  - 右上角**只显示温度**（`Temperature` / `Composite Temperature`，缺失退到第一个
+    非阈值温度）—— **过滤 `Warning` / `Critical Temperature` 阈值**，否则会冒出
+    81 °C / 84 °C 这种假温度；不显示盘符 / 卷标 / 型号；
+  - 多块盘时**只显示 C: 所在物理盘**：用静态采集里「分区含 `C:` 的那块盘的型号」
+    去匹配 LHM 存储节点名；匹配不上退到第一块有读写速率的盘；
+  - 采样节奏单独放慢（`STORAGE_MAX_AGE_S = 6.0`）：存储的 `Accept` 是几类里
+    最贵的（机械盘实测 144.7ms），超过 6 秒才真 Accept 一次，其余帧只读缓存值。
+  - 新增 `tests/test_storage_live.py`（11 项）。
+- **显卡卡片改成与处理器/内存同一套实时样式**（`utils/lhm/gpu_live.py` 新模块）：
+  - 大数字 = 显卡占用率（`Load` / `GPU Core`），底部 60 点占用曲线；
+  - 右上角 = `46 °C · 1300 RPM · 显存 32%`（温度取 `GPU Core`，缺失退 `GPU Hot Spot`；
+    风扇把 `GPU Fan N` 求和，0 RPM 照实显示；显存百分比取 `Load` / `GPU Memory`，
+    缺失时用 `SmallData` 的 Used / Total 算）；
+  - **选哪一块显卡（独显优先）**：按分数挑节点 —— 自带显存
+    （`SmallData` / `GPU Memory Total`）+3、有 `Load` / `GPU Core` +2、
+    有 `Fan` 传感器 +1，同分取第一块。有独显就显示独显；
+  - **没有独显时退而求其次显示核显**：核显没有 `GPU Core` 负载，占用取
+    `Load` / `D3D 3D`，并在结果里标 `load_source="d3d"` —— 界面右上角会写
+    「3D 负载」，**不把它冒充成整卡占用率**；核显没有风扇/显存百分比就不显示。
+    连 D3D 都没有时卡片退回静态的「显存容量 + 名称」。
+  - 采样线程的会话组与 `LIVE_CATEGORIES` 加上 `gpu`（代价：Accept 帧多约 90ms，
+    每 3 秒一次）。
+  - 新增 `tests/test_gpu_live.py`（10 项）。
+- `fan_pick` 新增一档判据：固件自己把那一路叫 `CPU Fan` / 含 `CPU` 时直接采纳
+  （`confidence="name"`），排在配置覆盖之后、波动判定之前；两路都带 `CPU`
+  则不采纳，交给后面的判据。
+- 内存卡右上角的温度**按通道标注**：`A 33.0 °C · B 31.8 °C`。
+  `extract_dimm_temps()` 现在带上 DIMM 序号与节点名；界面优先用静态采集里
+  每根内存条的插槽名（`DIMM_A1` → 通道 A）按顺序配对。**顺序配对是约定不是
+  硬件事实**，所以只有「静态条数 = 实时温度条数、且每根都有插槽名」时才用通道；
+  任何对不上的情况（混合有/无热敏电阻、某根读不出值、静态数据还没到）一律标
+  **LHM 自己的编号** `DIMM #2 31.8 °C` —— 编号是硬件事实，不会标错。
+
+### Performance
+
+- **卡片数字不再等整轮采集**：启动时实时采样线程立刻跑起来（只 psutil），
+  处理器/内存卡的占用率与曲线在窗口出现后几百毫秒内就有数据；LHM 传感器
+  挂在「闸门」后面（`live_cpu.set_sensors_allowed()`），等采集批次结束再开，
+  避免两个 Computer 同时持有 PawnIO 句柄。采集期间线程不停、只关闸门。
+  实测（离屏）：t=0.5s 处理器卡已有 `0%`，采集结束后闸门放开、会话建立。
+
 ## [0.9.2] - 2026-12-11
 
 0.9.1 复查后的一轮修正：3 个真 bug + 若干小问题，文档同步。

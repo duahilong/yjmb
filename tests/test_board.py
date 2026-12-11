@@ -83,14 +83,6 @@ DATA = {
              "厂商": "Realtek", "状态": "正常"},
         ],
     },
-    "monitor": {
-        "显示器列表": [
-            {"型号": "G322U", "厂商": "GTR", "分辨率": "3840×2160",
-             "刷新率_Hz": 120, "状态": "活动"},
-            {"型号": "DELL SE2416H", "厂商": "DELL", "分辨率": "1920×1080",
-             "刷新率_Hz": 60, "状态": "未连接"},
-        ],
-    },
 }
 
 
@@ -136,7 +128,7 @@ class TestModel:
             if unit.cat.name not in names:
                 names.append(unit.cat.name)
         assert names == ["操作系统", "处理器", "主板", "内存", "显卡",
-                         "存储", "网络", "音频", "显示器"]
+                         "存储", "网络", "音频"]
 
     def test_brief_network_only_connected(self):
         brief = build_model(DATA, "brief")
@@ -168,14 +160,6 @@ class TestModel:
         assert parts[0].dev.name == "C: 系统"
         assert parts[0].dev.meta == "NTFS"
         assert {row.label for row in parts[0].rows} == {"已用", "总计"}
-
-    def test_monitor_tone_and_order(self):
-        units = build_model(DATA, "brief")
-        monitors = [u for u in units if u.cat.key == "monitor"]
-        assert monitors[0].dev.name == "G322U"
-        assert monitors[0].dev.tone == "ok"
-        assert monitors[1].dev.tone == "off"
-        assert monitors[0].cat.meta == "2 台 · 1 活动"
 
     def test_all_has_more_fields_than_brief(self):
         brief = build_model(DATA, "brief")

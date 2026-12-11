@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (
 from core.constants import ALL_CATEGORIES, CATEGORY_LABELS
 from core.manager import CollectResult
 from gui import prefs, theme
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 from gui.icons import app_icon
 from gui.pages.about import AboutPage
 from gui.pages.detail import CategoryDetailPage
@@ -41,6 +44,12 @@ class MainWindow(QMainWindow):
         self._current_category = "overview"
         self._close_after_worker = False
         self._live_connected = False
+        self._closing = False
+        # 传感器**不再等采集结束**：启动时实时采样立刻开 LHM（1~2 秒就有读数），
+        # 首轮静态采集用 lhm_sensors=False（只读 SMBIOS，不碰驱动句柄），
+        # 这样两个 Computer 可以共存。手动「刷新」才走"停实时 + 带传感器采集"。
+        self._defer_sensors = False
+        self._first_collect = bool(auto_collect)
 
         # Load theme state before constructing pages so icons and inline-colored
         # widgets are created with the correct palette from the start.
@@ -55,6 +64,8 @@ class MainWindow(QMainWindow):
         startup_trace.mark("WINDOW", "appearance 应用完成")
         self._apply_default_geometry()
         startup_trace.mark("WINDOW", "窗口几何完成")
+        # 先把实时采样拉起来（含 LHM 传感器），再排静态采集
+        self._sync_live_cpu(self._current_category == "overview")
         if auto_collect:
             from PySide6.QtCore import QTimer
             QTimer.singleShot(60, self.start_collect)
@@ -281,9 +292,14 @@ class MainWindow(QMainWindow):
         from utils import startup_trace
 
         startup_trace.mark("COLLECT", "start_collect 进入")
-        # 采集批次会另开一个 LHM Computer，必须先停掉实时采样，
-        # 避免两个 Computer 同时持有 PawnIO 驱动句柄。
-        self._sync_live_cpu(False)
+        # 首轮采集：不让批次开传感器，实时采样可以全程并行跑（传感器读数早出）
+        lhm_sensors = None
+        if self._first_collect:
+            lhm_sensors = False
+        else:
+            # 手动刷新：采集批次要开传感器，不能和实时采样同时持有 PawnIO 句柄
+            self._defer_sensors = True
+            self._sync_live_cpu(False, keep_psutil=True)
         enabled = prefs.enabled_categories()
         self._enabled = enabled
         self.command_bar.set_busy(True)
@@ -293,9 +309,13 @@ class MainWindow(QMainWindow):
             self._result = CollectResult()
             self.overview.clear_result()
             self.command_bar.set_busy(False)
+            # 没有可采集的类别 → 不会启动采集线程，闸门要自己放开
+            self._defer_sensors = False
+            self._sync_live_cpu(self._current_category == "overview")
             return
 
-        self._worker = CollectWorker(enabled, timeout=prefs.get_timeout(), parent=self)
+        self._worker = CollectWorker(enabled, timeout=prefs.get_timeout(), parent=self,
+                                     lhm_sensors=lhm_sensors)
         self._worker.started_categories.connect(self.overview.set_pending)
         self._worker.category_done.connect(self.overview.update_category)
         self._worker.collect_finished.connect(self._on_collect_finished)
@@ -325,14 +345,37 @@ class MainWindow(QMainWindow):
     def _on_worker_finished(self) -> None:
         self.command_bar.set_busy(False)
         self._finish_worker()
-        # 采集结束，恢复总览页的实时采样
+        # 采集结束：放开传感器闸门，恢复总览页的实时采样
+        self._defer_sensors = False
+        self._first_collect = False
         self._sync_live_cpu(self._current_category == "overview")
+        # 兜底：上一轮采样线程若还没真正收尾，start() 会被 Qt 静默忽略，
+        # 卡片就一直是「暂无数据」。1.2 秒后再确认一次。
+        from PySide6.QtCore import QTimer
+
+        QTimer.singleShot(1200, self._ensure_live_running)
         if self._close_after_worker:
             self._close_after_worker = False
             self.close()
 
-    def _sync_live_cpu(self, should_run: bool) -> None:
-        """按需启停实时 CPU 采样线程（幂等）。"""
+    def _ensure_live_running(self) -> None:
+        """总览页该有实时采样却没有时补启动一次（幂等）。"""
+        from gui import live_cpu
+
+        if self._closing or self._defer_sensors or self._current_category != "overview":
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return  # 采集还在跑
+        if not live_cpu.is_running():
+            logger.warning("实时采样线程未在运行，补启动一次")
+            self._sync_live_cpu(True)
+
+    def _sync_live_cpu(self, should_run: bool, keep_psutil: bool = False) -> None:
+        """按需启停实时 CPU 采样线程（幂等）。
+
+        ``keep_psutil=True`` 表示「只关传感器闸门，线程继续跑 psutil」——
+        采集批次期间用它，这样占用率曲线不用等整轮采集。
+        """
         from gui import live_cpu
 
         if should_run:
@@ -342,8 +385,13 @@ class MainWindow(QMainWindow):
                 instance.sample.connect(self.overview._on_live_cpu)
                 instance.sensor_error.connect(self.overview._on_live_cpu_error)
                 self._live_connected = True
+            live_cpu.set_sensors_allowed(not self._defer_sensors)
+            live_cpu.start_live_cpu()
+        elif keep_psutil and not live_cpu.has_open_session():
+            live_cpu.set_sensors_allowed(False)
             live_cpu.start_live_cpu()
         else:
+            live_cpu.set_sensors_allowed(False)
             live_cpu.stop_live_cpu()
 
     def _finish_worker(self) -> None:
@@ -461,7 +509,9 @@ class MainWindow(QMainWindow):
     def _apply_default_geometry(self) -> None:
         screen = QApplication.primaryScreen()
         available = screen.availableGeometry() if screen else None
-        preferred_w, preferred_h = 1440, 900
+        # 默认打开宽度：1440 → 1080（缩小四分之一，0.9.3）。
+        # 高度不动；宽度仍受可用工作区约束，窄屏不会超出屏幕。
+        preferred_w, preferred_h = 1080, 900
         if available is None:
             self.resize(preferred_w, preferred_h)
             return
@@ -479,6 +529,9 @@ class MainWindow(QMainWindow):
         # 先停实时采样，释放它持有的 LHM 会话
         from gui import live_cpu
 
+        # 关窗后不能再让延时回调（_ensure_live_running）把线程拉起来
+        self._closing = True
+        live_cpu.set_sensors_allowed(False)
         live_cpu.stop_live_cpu()
 
         worker = self._worker

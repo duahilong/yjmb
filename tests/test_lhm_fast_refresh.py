@@ -152,3 +152,22 @@ def test_target_age_zero_when_nothing_matches():
 
     age = session._target_age_s({"gpu"}, lambda name, htype, ident: htype == "Gpu")
     assert age == 0.0
+
+
+def test_selected_hardware_updates_its_sub_hardware():
+    """选中父节点时必须连子硬件一起 Update（主板 → SuperIO 的风扇/温度）。
+
+    LHM 的 ``hw.Update()`` 不保证递归更新子硬件；只更新父节点的话风扇转速
+    一直是旧值，fan_pick 的波动判定永远得不出结论（0.9.3 修的 bug）。
+    """
+    sub = FakeHardware("/motherboard/superio", name="SuperIO", htype="SuperIO",
+                       sensors=[FakeSensor("Fan #2", 1200.0)])
+    board = FakeHardware("/motherboard", name="Board", htype="Motherboard", sensors=[])
+    board.SubHardware = [sub]
+    session = _session_with(board)
+
+    session.refresh_hardware(lambda name, htype, ident: ident == "/motherboard")
+
+    assert board.update_calls == 1
+    assert sub.update_calls == 1                      # 旧实现只更新父节点
+    assert "/motherboard/superio" in session._updated_at

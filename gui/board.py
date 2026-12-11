@@ -40,7 +40,7 @@ from gui import theme
 # 与手写原版一致的顺序（与 core.constants.ALL_CATEGORIES 的排序不同）
 CATEGORY_ORDER = (
     "os", "cpu", "motherboard", "memory", "gpu",
-    "storage", "network", "audio", "monitor",
+    "storage", "network", "audio",
 )
 
 # 精简档：每类 / 每类设备保留的字段（原始 key）
@@ -61,7 +61,6 @@ BRIEF = {
     "network": frozenset({"厂商", "MAC", "速率_Gbps", "状态", "IPv4",
                           "子网掩码", "网关", "驱动版本"}),
     "audio": frozenset({"厂商", "驱动版本", "状态"}),
-    "monitor": frozenset({"厂商", "制造年份", "制造周", "分辨率", "刷新率_Hz"}),
 }
 
 # 键名里编码的单位；最后一段命中时才拆成「显示名 + 单位」
@@ -371,20 +370,6 @@ def build_model(data: dict | None, mode: str = "brief") -> list[Unit]:
         for device in devices:
             dev = Device(_text(device, "名称", "音频设备"), _text(device, "位置"))
             add_dev(units, dev, row_nodes(device, "audio", brief, skip=("名称", "位置")))
-
-    # 显示器：活动优先
-    record = _as_dict(data, "monitor")
-    if record:
-        all_monitors = _as_list(record, "显示器列表")
-        active = sum(1 for mon in all_monitors if status_kind(mon.get("状态")) == "ok")
-        monitors = sorted(
-            all_monitors, key=lambda mon: 0 if status_kind(mon.get("状态")) == "ok" else 1)
-        units = new_group("monitor", f"{len(all_monitors)} 台 · {active} 活动")
-        for monitor in monitors:
-            status = _text(monitor, "状态")
-            dev = Device(_text(monitor, "型号", "显示器"), status,
-                         tone=status_kind(status))
-            add_dev(units, dev, row_nodes(monitor, "monitor", brief, skip=("型号", "状态")))
 
     # 扁平化并写回 ci / di
     units_out: list[Unit] = []

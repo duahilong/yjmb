@@ -33,9 +33,12 @@ DEFAULT_SENSOR_EVERY = 3        # 每 N 次采样刷新一次温度/风扇
 #: 传感器读数的新鲜度上限（秒）。超过就做一次真正的硬件刷新（Accept）；
 #: 否则只读取缓存值（实测 2.4ms/帧 vs 62~81ms/帧）。
 SENSOR_MAX_AGE_S = 1.0
+#: 存储的刷新间隔（秒）。Accept 是几类里最贵的（机械盘实测 144.7ms），
+#: 所以单独放慢：超过这个年龄才真正 Accept 一次，其余帧只读缓存值。
+STORAGE_MAX_AGE_S = 6.0
 #: 实时监控只刷新这几类硬件。跳过显卡（91.7ms）与存储（机械盘 144.7ms），
 #: 否则每次刷新都要等它们，而对总览的 CPU/内存卡片毫无用处。
-LIVE_CATEGORIES = ("cpu", "motherboard", "memory")
+LIVE_CATEGORIES = ("cpu", "motherboard", "memory", "gpu")
 #: 读不到温度时的那句原因（注册表 + SCM 查询）缓存多久
 HINT_CACHE_S = 10.0
 
@@ -56,6 +59,10 @@ class LiveCpuWorker(QThread):
         self._sensor_every = max(1, int(sensor_every))
         self._session = None
         self._picker = None
+        # 首帧温度出来之后要不要补开 memory 组（DIMM 温度）
+        self._memory_pending = False
+        # 开传感器失败次数：最多重试一次，避免每帧都撞昂贵的失败路径
+        self._sensor_open_attempts = 0
 
     # ------------------------------------------------------------ 线程
 
@@ -79,14 +86,22 @@ class LiveCpuWorker(QThread):
             "board_rows": None, "sensor_degraded": None, "sensor_hint": None,
             "sensors_ready": False,
         })
-        self._open_sensors()
+        # 传感器不是无条件开：采集批次会另开一个 LHM Computer，两个 Computer 不能
+        # 同时持有驱动句柄。启动时先只跑 psutil（占用率立刻有），等采集结束
+        # （set_sensors_allowed(True)）再开 LHM —— 卡片数字不再等整轮采集。
+        if _SENSORS_ALLOWED:
+            self._open_sensors()
 
         tick = 0
         cached = {"temp": None, "fan": None, "fan_name": None,
                   "fan_confidence": None, "fans": None, "power": None,
                   "board_rows": None, "memory_temps": None, "dimm_count": None,
                   "mem_spd_sampled": None, "mem_temp_expected": None,
-                  "is_admin": None, "sensor_degraded": None, "sensor_hint": None}
+                  "is_admin": None, "sensor_degraded": None, "sensor_hint": None,
+                  "gpu_name": None, "gpu_load": None, "gpu_temp": None,
+                  "gpu_fan": None, "gpu_vram_pct": None,
+                  "gpu_discrete": None, "gpu_load_source": None,
+                  "storage_disks": None}
         while not self.isInterruptionRequested():
             load = None
             memory_load = None
@@ -96,11 +111,21 @@ class LiveCpuWorker(QThread):
             except Exception:
                 pass
 
+            if (self._session is None and _SENSORS_ALLOWED
+                    and self._sensor_open_attempts < 2):
+                # 之前因为采集批次占用而推迟了开传感器，现在补上；
+                # 失败只重试一次，避免每帧都去撞一次昂贵的失败路径
+                self._open_sensors()
+
             if tick % self._sensor_every == 0 and self._session is not None:
                 fresh = self._read_sensors() or {}
                 for key in cached:
                     if fresh.get(key) is not None:
                         cached[key] = fresh[key]
+                # 首帧温度出来之后再补开 memory 组（DIMM SPD 要 4.6s），
+                # 避免它把首帧 CPU 温度拖慢；补开期间这一帧会卡几秒，曲线照常。
+                if self._memory_pending and fresh.get("temp") is not None:
+                    self._reopen_with_memory()
 
             payload = {
                 "load": load,
@@ -119,6 +144,14 @@ class LiveCpuWorker(QThread):
                 "is_admin": cached.get("is_admin"),
                 "sensor_degraded": cached.get("sensor_degraded"),
                 "sensor_hint": cached.get("sensor_hint"),
+                "gpu_name": cached.get("gpu_name"),
+                "gpu_load": cached.get("gpu_load"),
+                "gpu_temp": cached.get("gpu_temp"),
+                "gpu_fan": cached.get("gpu_fan"),
+                "gpu_vram_pct": cached.get("gpu_vram_pct"),
+                "gpu_discrete": cached.get("gpu_discrete"),
+                "gpu_load_source": cached.get("gpu_load_source"),
+                "storage_disks": cached.get("storage_disks"),
                 "sensors_ready": self._session is not None,
             }
             if not self.isInterruptionRequested():
@@ -135,10 +168,14 @@ class LiveCpuWorker(QThread):
         self._close_sensors()
 
     def stop(self) -> None:
-        """请求停止并等待线程收尾（含关闭 LHM 会话）。"""
+        """请求停止并等待线程收尾（含关闭 LHM 会话）。
+
+        等待上限给到 8 秒：线程可能正卡在补开 memory 组（Open 约 4.6s）里，
+        3 秒等不到它结束，下一次 ``start()`` 就会被 Qt 静默忽略。
+        """
         self.requestInterruption()
         if self.isRunning():
-            self.wait(3000)
+            self.wait(8000)
         self._close_sensors()
 
     # ------------------------------------------------------------ 传感器
@@ -159,7 +196,8 @@ class LiveCpuWorker(QThread):
         except Exception:  # pragma: no cover - 驱动问题不能拖垮采样线程
             logger.debug("PawnIO 驱动检查/安装失败", exc_info=True)
 
-    def _open_sensors(self) -> None:
+    def _open_sensors(self, groups: tuple[str, ...] = ("cpu", "motherboard", "gpu")) -> None:
+        self._sensor_open_attempts += 1
         try:
             from utils.lhm.session import LhmSession
 
@@ -169,12 +207,10 @@ class LiveCpuWorker(QThread):
             # 配置只读一次（Settings() 每次实例化都会重读 YAML）
             settings = self._load_settings()
 
-            # 内存组读 DIMM SPD 需要约 2.3 秒（一次性开销），换来每根内存条的
-            # 温度；之后每次 refresh 只多约 30ms。
-            session = LhmSession(
-                enable_sensors=True,
-                sensor_groups=self._live_groups(settings),
-            )
+            # 首帧只开 cpu + motherboard + gpu：memory（DIMM SPD）Open 要 4.6 秒，
+            # storage 的 Accept/枚举也不便宜，都会把首帧拖慢、甚至让 Open 失败。
+            # 这两组在首帧温度出来之后再补开（见 _reopen_with_memory）。
+            session = LhmSession(enable_sensors=True, sensor_groups=tuple(groups))
             if not session.available:
                 self.sensor_error.emit(session.error or "传感器不可用")
                 session.close()
@@ -184,28 +220,86 @@ class LiveCpuWorker(QThread):
                 self.sensor_error.emit("需要管理员权限才能读取 CPU 温度与风扇")
             self._session = session
             self._picker = self._build_picker(settings)
+            # 是否要补开 memory 组：配置 lhm.memory_spd（默认 true，0.9.3）
+            self._memory_pending = self._want_memory(settings)
         except Exception as exc:  # pragma: no cover - 取决于运行环境
             logger.debug("打开实时传感器失败: %s", exc)
             self.sensor_error.emit(str(exc))
 
     @staticmethod
-    def _live_groups(settings=None) -> tuple[str, ...]:
-        """实时采样开哪些组。
-
-        ``memory``（DIMM SPD）实测 open 要 **4.6 秒**，是首帧温度慢的元凶；
-        而它只用来取 DIMM 温度/时序。默认不开（配置 ``lhm.memory_spd``），
-        这样 CPU 温度在 0.5 秒内就能出来，而不是等 5 秒。
-
-        ``settings`` 传进来就复用同一个实例 —— ``Settings()`` 每次实例化都会
-        重读一遍 YAML，采样线程里不要反复 new。
-        """
-        groups = ["cpu", "motherboard"]
+    def _want_memory(settings=None) -> bool:
+        """要不要开 memory 组（DIMM 温度/时序）。失败按「要」处理。"""
         try:
             if settings is None:
-                from config.settings import Settings
+                settings = LiveCpuWorker._load_settings()
+            return bool(settings.lhm_memory_spd()) if settings is not None else True
+        except Exception:  # pragma: no cover
+            return True
 
-                settings = Settings()
-            if settings.lhm_memory_spd():
+    def _reopen_with_memory(self) -> None:
+        """关掉当前会话，连 storage / memory 组一起重开（首帧温度已经给过界面了）。
+
+        LHM 的硬件组开关必须在 ``Open()`` 之前定好，运行中改 flag 不会补枚举
+        硬件，所以只能重开一个 Computer。重开期间本线程会卡几秒（memory 组
+        Open 约 4.6s），界面仍会收到 psutil 的负载帧。
+
+        **必须逐级降级**：某一组导致 Open 失败时，绝不能把 ``_session`` 留成
+        ``None`` —— 那样 CPU/GPU 的温度风扇会一起消失（0.9.3 踩过）。
+        """
+        self._memory_pending = False
+        if self.isInterruptionRequested():
+            return  # 已经在收尾，别再开一个 Computer
+        try:
+            from utils.lhm.session import LhmSession
+        except Exception:  # pragma: no cover
+            return
+
+        base = ("cpu", "motherboard", "gpu")
+        attempts = (
+            base + ("storage", "memory"),
+            base + ("memory",),
+            base + ("storage",),
+            base,
+        )
+        old, self._session = self._session, None
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # pragma: no cover
+                pass
+
+        for groups in attempts:
+            if self.isInterruptionRequested():
+                return
+            try:
+                session = LhmSession(enable_sensors=True, sensor_groups=groups)
+            except Exception:  # pragma: no cover
+                logger.debug("重开会话异常 groups=%s", groups, exc_info=True)
+                continue
+            if session.available:
+                self._session = session
+                logger.info("已重开传感器会话 groups=%s", groups)
+                return
+            logger.info("重开会话失败 groups=%s: %s", groups, session.error)
+            try:
+                session.close()
+            except Exception:  # pragma: no cover
+                pass
+        logger.warning("所有组组合都打不开传感器，实时读数不可用")
+
+    @staticmethod
+    def _live_groups(settings=None) -> tuple[str, ...]:
+        """一次性开齐的组列表（**仅供测试/诊断**）。
+
+        实时采样不用它：现在固定先开 ``cpu + motherboard``，首帧温度出来后再
+        补开 ``memory``（见 :meth:`_reopen_with_memory`），这样首帧不被
+        DIMM SPD 的 4.6 秒拖慢，内存温度稍后也能显示。
+        """
+        groups = ["cpu", "motherboard", "gpu"]
+        try:
+            if settings is None:
+                settings = LiveCpuWorker._load_settings()
+            if settings is not None and settings.lhm_memory_spd():
                 groups.append("memory")
         except Exception:  # pragma: no cover - 配置读取失败按不开处理
             pass
@@ -274,6 +368,19 @@ class LiveCpuWorker(QThread):
         if snapshot is None or not getattr(snapshot, "available", False):
             return None
 
+        # 存储单独一条节奏：Accept 是几类里最贵的（机械盘实测 144.7ms），
+        # 所以每 STORAGE_MAX_AGE_S 才真 Accept 一次，其余帧只读缓存值。
+        disks = []
+        try:
+            storage_snapshot = self._session.refresh_values_for(
+                ("storage",), max_age_s=STORAGE_MAX_AGE_S
+            )
+            from utils.lhm import storage_live
+
+            disks = storage_live.extract_storage_live(storage_snapshot)
+        except Exception:  # pragma: no cover - 存储读不到不影响其它卡片
+            disks = []
+
         from utils.lhm import fan_pick, memory_info
 
         # 风扇与主板温度复用同一张快照（不额外 Accept、不额外开组）
@@ -315,6 +422,26 @@ class LiveCpuWorker(QThread):
             "mem_spd_sampled": "memory" in (self._session.sensor_groups if self._session else ()),
             "mem_temp_expected": memory_info.has_dimm_temperature_sensor(snapshot),
             "is_admin": bool(getattr(self._session, "is_admin", False)),
+            # 显卡实时读数（占用 / 温度 / 风扇 / 显存百分比）；没有独显时全为 None
+            **self._gpu_payload(snapshot),
+            # 每块物理盘的读数（活动率 / 读写速率 / 温度）；选哪块由界面决定
+            "storage_disks": disks,
+        }
+
+    @staticmethod
+    def _gpu_payload(snapshot) -> dict:
+        """显卡读数；没有可用节点时给一份全 None，界面按「无实时数据」处理。"""
+        from utils.lhm import gpu_live
+
+        data = gpu_live.extract_gpu_live(snapshot) or {}
+        return {
+            "gpu_name": data.get("name"),
+            "gpu_discrete": data.get("discrete"),
+            "gpu_load": data.get("load"),
+            "gpu_load_source": data.get("load_source"),
+            "gpu_temp": data.get("temp"),
+            "gpu_fan": data.get("fan"),
+            "gpu_vram_pct": data.get("vram_pct"),
         }
 
     def _close_sensors(self) -> None:
@@ -329,6 +456,25 @@ class LiveCpuWorker(QThread):
 # ---------------------------------------------------------------- 生命周期
 
 _worker: LiveCpuWorker | None = None
+
+#: 允许采样线程打开 LHM 传感器吗。采集批次会另开一个 Computer（两个 Computer
+#: 不能同时持有 PawnIO 句柄），所以采集期间要置 False —— 线程继续跑 psutil，
+#: 占用率曲线照常有，只是温度/风扇等采集结束后再补。
+_SENSORS_ALLOWED = True
+
+
+def set_sensors_allowed(allowed: bool) -> None:
+    """开/关「允许打开 LHM 传感器」的闸门（线程本身不受影响）。"""
+    global _SENSORS_ALLOWED
+    _SENSORS_ALLOWED = bool(allowed)
+    if _SENSORS_ALLOWED and _worker is not None:
+        # 允许后给一次重新尝试的机会
+        _worker._sensor_open_attempts = 0
+
+
+def has_open_session() -> bool:
+    """采样线程当前是否持有 LHM 会话（采集前需要知道要不要停线程）。"""
+    return _worker is not None and _worker._session is not None
 
 
 def worker() -> LiveCpuWorker:
@@ -345,12 +491,23 @@ def worker() -> LiveCpuWorker:
 
 def start_live_cpu(interval_ms: int = DEFAULT_INTERVAL_MS,
                    sensor_every: int = DEFAULT_SENSOR_EVERY) -> LiveCpuWorker:
-    """启动采样线程（已运行则直接返回）。"""
+    """启动采样线程（已运行则直接返回）。
+
+    上一轮若已被要求停止但还没收尾（例如正卡在补开 memory 组的 4.6s 里），
+    必须**等它真正结束**再 start —— QThread 运行中再调 ``start()`` 会被静默
+    忽略，结果就是刷新之后卡片再也没数据（0.9.3 修的 bug）。
+    """
     instance = worker()
     instance._interval_ms = max(250, int(interval_ms))
     instance._sensor_every = max(1, int(sensor_every))
-    if not instance.isRunning():
-        instance.start()
+    if instance.isRunning():
+        if instance.isInterruptionRequested():
+            instance.wait(8000)
+        if instance.isRunning():
+            logger.warning("采样线程仍在运行，本次不重启")
+            return instance
+    instance._sensor_open_attempts = 0
+    instance.start()
     return instance
 
 

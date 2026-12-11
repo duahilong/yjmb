@@ -45,6 +45,7 @@ from collections import deque
 
 # 判定置信度
 CONFIDENCE_PROFILE = "profile"      # 配置覆盖命中
+CONFIDENCE_NAME = "name"            # 固件自己把这一路叫「CPU Fan」
 CONFIDENCE_ONLY_ONE = "only_one"    # 只有一路风扇在转
 CONFIDENCE_VARIANCE = "variance"    # 波动差异显著
 CONFIDENCE_NONE = "none"            # 无法判断
@@ -194,6 +195,10 @@ class FanPicker:
         if by_profile is not None:
             return _decided(result, by_profile, CONFIDENCE_PROFILE)
 
+        by_name = self._from_name(spinning)
+        if by_name is not None:
+            return _decided(result, by_name, CONFIDENCE_NAME)
+
         if len(spinning) == 1:
             return _decided(result, spinning[0], CONFIDENCE_ONLY_ONE)
 
@@ -217,6 +222,16 @@ class FanPicker:
                 continue
             return fan
         return None
+
+    def _from_name(self, spinning: list[dict]) -> dict | None:
+        """固件自己把这一路叫「CPU Fan」/「CPU 风扇」时直接采纳。
+
+        不少主板（尤其笔记本 EC 与部分台机 BIOS）会给 CPU 散热器那一路起
+        带 ``CPU`` 的名字，这是**最可靠**的信号，比转速波动更硬。
+        只有一路命中才采纳，避免 ``CPU Fan`` / ``CPU Fan 2`` 这种歧义。
+        """
+        hits = [fan for fan in spinning if "cpu" in str(fan.get("name") or "").lower()]
+        return hits[0] if len(hits) == 1 else None
 
     def _from_variance(self, spinning: list[dict]) -> dict | None:
         """找转速变异系数明显最大的那一路。

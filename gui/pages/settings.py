@@ -33,7 +33,6 @@ DESCRIPTIONS = {
     "storage": "磁盘、分区与占用",
     "network": "网卡、IP 与速率",
     "audio": "输出设备与驱动",
-    "monitor": "型号、分辨率与刷新率",
 }
 
 

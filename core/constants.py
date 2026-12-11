@@ -9,7 +9,7 @@ try:
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hwinfo")
 except Exception:
-    VERSION = "0.9.2"
+    VERSION = "0.9.3"
 
 # 模块显示排序权重
 ORDER_MAP = {
@@ -21,7 +21,6 @@ ORDER_MAP = {
     "storage": 60,
     "network": 70,
     "audio": 80,
-    "monitor": 90,
 }
 
 # 所有可用的硬件类别（按 order 排序）
@@ -37,7 +36,6 @@ CATEGORY_LABELS = {
     "storage": "存储",
     "network": "网络",
     "audio": "音频",
-    "monitor": "显示器",
 }
 
 # brief 模式：顶层字段过滤
@@ -50,7 +48,6 @@ BRIEF_FIELDS_MAP = {
     "storage": [],
     "network": [],
     "audio": [],
-    "monitor": [],
 }
 
 # brief 模式：列表型数据中每个项的字段过滤
@@ -60,7 +57,6 @@ ITEM_BRIEF_FIELDS_MAP = {
     "storage": ["型号", "类型", "容量_GB"],
     "network": ["名称", "驱动版本"],
     "audio": ["名称", "驱动版本"],
-    "monitor": ["型号", "分辨率", "刷新率_Hz"],
 }
 
 

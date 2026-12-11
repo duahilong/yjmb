@@ -28,10 +28,14 @@ class CollectWorker(QThread):
     progress = Signal(str)
 
     def __init__(self, categories: list[str] | None = None,
-                 timeout: float | None = None, parent=None):
+                 timeout: float | None = None, parent=None,
+                 lhm_sensors: bool | None = None):
         super().__init__(parent)
         self._categories = categories
         self._timeout = timeout
+        # None = 按类别自动判断；False = 强制不开传感器（启动首轮采集用，
+        # 这样总览的实时采样线程可以同时持有带传感器的 Computer）
+        self._lhm_sensors = lhm_sensors
         try:
             from config.settings import Settings
 
@@ -68,6 +72,7 @@ class CollectWorker(QThread):
                 # 但 _preload_backend() 已在界面线程预热过类型缓存，实测
                 # GUI 并行 3 轮 0 错误、总耗时 1.4s vs 顺序 2.7s。
                 parallel=self._parallel,
+                lhm_sensors=self._lhm_sensors,
                 on_category=self._on_category,
             )
             if self.isInterruptionRequested():

@@ -25,7 +25,7 @@ def _needs_sensors(categories: list[str] | None) -> bool:
     return bool(SENSOR_CATEGORIES & set(categories))
 
 
-def _lhm_batch(categories: list[str] | None):
+def _lhm_batch(categories: list[str] | None, enable_sensors: bool | None = None):
     """按配置开启 LHM 共享会话批次。
 
     LHM 的 ``Open()`` 很贵（本机管理员模式约 4 秒），必须整批复用一个会话，
@@ -46,7 +46,7 @@ def _lhm_batch(categories: list[str] | None):
             sensor_groups = list(sensor_groups) + ["memory"]
         batch = provider.open_batch(
             groups,
-            enable_sensors=_needs_sensors(categories),
+            enable_sensors=_needs_sensors(categories) if enable_sensors is None else enable_sensors,
             sensor_groups=sensor_groups,
         )
         if not provider.is_active():
@@ -106,6 +106,7 @@ class CollectorManager:
         exclude: list[str] | None = None,
         parallel: bool = True,
         on_category: callable = None,
+        lhm_sensors: bool | None = None,
     ) -> CollectResult:
         """
         执行采集。
@@ -133,7 +134,9 @@ class CollectorManager:
             return result
 
         # 整批采集共用一个 LHM 会话：Open 昂贵，且 Computer 不支持并发。
-        with _lhm_batch(categories):
+        # ``lhm_sensors=False``：启动时的首轮采集用它，让总览的实时采样线程
+        # 能**同时**持有带传感器的 Computer（两个都开传感器的 Computer 不能共存）。
+        with _lhm_batch(categories, enable_sensors=lhm_sensors):
             if parallel and len(targets) > 1:
                 self._collect_parallel(targets, result, on_category)
             else:

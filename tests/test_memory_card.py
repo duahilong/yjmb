@@ -70,8 +70,8 @@ def test_extract_two_dimm_temps():
         ]),
     ])
     assert extract_dimm_temps(snapshot) == [
-        {"name": "DIMM #0", "value": 30.5},
-        {"name": "DIMM #2", "value": 29.25},
+        {"name": "DIMM #0", "value": 30.5, "index": 0, "node": "Golden Empire (#0)"},
+        {"name": "DIMM #2", "value": 29.25, "index": 2, "node": "Golden Empire (#2)"},
     ]
 
 
@@ -79,7 +79,9 @@ def test_extract_single_dimm_temp():
     snapshot = FakeSnapshot([
         _mem_node("Golden Empire (#0)", [_temp("DIMM #0", 33.0)]),
     ])
-    assert extract_dimm_temps(snapshot) == [{"name": "DIMM #0", "value": 33.0}]
+    assert extract_dimm_temps(snapshot) == [
+        {"name": "DIMM #0", "value": 33.0, "index": 0, "node": "Golden Empire (#0)"},
+    ]
 
 
 def test_extract_no_temperature_returns_empty():
@@ -155,10 +157,66 @@ def test_memory_card_shows_one_temp(qapp):
     page = OverviewPage()
     page._on_live_memory({
         "memory_load": 55.0,
-        "memory_temps": [{"name": "DIMM #0", "value": 33.0}],
+        "memory_temps": [{"name": "DIMM #0", "value": 33.0, "index": 0}],
     })
     subtitle = page._metric_cards["memory"].subtitle_label.text()
-    assert subtitle == "33.0 °C"
+    # 没有静态内存条数据 → 不猜通道，标 LHM 编号
+    assert subtitle == "DIMM #0 33.0 °C"
+
+
+def test_memory_card_labels_temps_with_static_channels(qapp):
+    """有静态内存条数据时，用插槽名（通道 A / 通道 B）标注每根的温度。"""
+    from gui.pages.overview import OverviewPage
+
+    class FakeResult:
+        data = {"memory": {"内存条": [
+            {"插槽": "DIMM_A1", "容量_GB": "24.0"},
+            {"插槽": "DIMM_B1", "容量_GB": "24.0"},
+        ]}}
+
+    page = OverviewPage()
+    page.set_result(FakeResult())
+    page._on_live_memory({
+        "memory_load": 41.0,
+        "memory_temps": [
+            {"name": "DIMM #0", "value": 33.0, "index": 0},
+            {"name": "DIMM #2", "value": 31.8, "index": 2},
+        ],
+    })
+    subtitle = page._metric_cards["memory"].subtitle_label.text()
+    assert subtitle == "A 33.0 °C · B 31.8 °C"
+
+
+def test_memory_card_falls_back_when_stick_count_differs(qapp):
+    """静态条数与实时条数对不上（混合有/无热敏电阻）→ 标 LHM 编号，不猜通道。"""
+    from gui.pages.overview import OverviewPage
+
+    class FakeResult:
+        data = {"memory": {"内存条": [{"插槽": "DIMM_A1"}]}}
+
+    page = OverviewPage()
+    page.set_result(FakeResult())
+    page._on_live_memory({
+        "memory_load": 41.0,
+        "memory_temps": [
+            {"name": "DIMM #0", "value": 33.0, "index": 0},
+            {"name": "DIMM #2", "value": 31.8, "index": 2},
+        ],
+    })
+    subtitle = page._metric_cards["memory"].subtitle_label.text()
+    assert subtitle == "DIMM #0 33.0 °C · DIMM #2 31.8 °C"
+
+
+def test_memory_card_uses_index_when_name_missing(qapp):
+    """温度条目没带 name 时用 index 兜底成 ``DIMM #N``。"""
+    from gui.pages.overview import OverviewPage
+
+    page = OverviewPage()
+    page._on_live_memory({
+        "memory_load": 41.0,
+        "memory_temps": [{"value": 33.0, "index": 2}],
+    })
+    assert page._metric_cards["memory"].subtitle_label.text() == "DIMM #2 33.0 °C"
 
 
 def test_memory_card_dimm_nodes_without_sensors(qapp):

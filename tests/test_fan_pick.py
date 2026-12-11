@@ -17,6 +17,7 @@ import pytest
 
 from utils.lhm.fan_pick import (
     CONFIDENCE_NONE,
+    CONFIDENCE_NAME,
     CONFIDENCE_ONLY_ONE,
     CONFIDENCE_PROFILE,
     CONFIDENCE_VARIANCE,
@@ -191,6 +192,44 @@ def test_profile_mapping_pointing_at_stopped_fan_is_ignored():
     decision = picker.decide()
     assert decision["name"] == "Fan #2"
     assert decision["confidence"] == CONFIDENCE_ONLY_ONE
+
+
+# ---------------------------------------------------------------- 判定：固件命名
+
+
+def test_firmware_cpu_fan_name_wins_over_variance():
+    """固件自己叫「CPU Fan」的那一路直接采纳（0.9.3），比波动判据更硬。"""
+    picker = FanPicker()
+    for _ in range(8):
+        picker.observe(FakeSnapshot([_board(
+            "Nuvoton NCT6798",
+            {"CPU Fan": 1200.0, "Fan #2": 1245.0, "Fan #3": 1180.0},
+        )]))
+    decision = picker.decide()
+    assert decision["confidence"] == CONFIDENCE_NAME
+    assert decision["name"] == "CPU Fan"
+
+
+def test_ambiguous_cpu_names_do_not_decide():
+    """两路都带 CPU（CPU Fan / CPU Fan 2）时不下结论，交给后面的判据。"""
+    picker = FanPicker()
+    picker.observe(FakeSnapshot([_board(
+        "Nuvoton NCT6798",
+        {"CPU Fan": 1200.0, "CPU Fan 2": 1180.0},
+    )]))
+    decision = picker.decide()
+    assert decision["confidence"] == CONFIDENCE_NONE
+
+
+def test_profile_mapping_wins_over_firmware_name():
+    picker = FanPicker(mapping={"cpu": "Fan #2"})
+    picker.observe(FakeSnapshot([_board(
+        "Nuvoton NCT6798",
+        {"CPU Fan": 1200.0, "Fan #2": 1180.0},
+    )]))
+    decision = picker.decide()
+    assert decision["confidence"] == CONFIDENCE_PROFILE
+    assert decision["name"] == "Fan #2"
 
 
 def test_reset_clears_history():
