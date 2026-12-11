@@ -463,20 +463,26 @@ sensors_session: nodes=3, sensors=162, valued=86
 | 显示 | 含义 | 处理 |
 |---|---|---|
 | 温度需 PawnIO 驱动 | 注册表里没有 PawnIO 服务，或 `.sys` 已不在 | 一般不会出现：EXE 会在首次启动静默安装；持续出现就导出 JSON 看 `sensor_diagnostics` |
-| 温度需启动 PawnIO 驱动 | 服务存在但被禁用（Start=4） | 修正启动类型后重启 |
-| 温度传感器不可读 | 驱动正常，但这块板/这颗 U 的传感器不支持 | 看导出 JSON 的 `sensor_diagnostics` |
+| 温度需启动 PawnIO 驱动 | 驱动装好了，但服务当前没在运行（被禁用，或按需启动还没被 LHM 加载） | 导出 JSON 看 `pawnio_service_disabled` / `pawnio_service_state`；被禁用（Start=4）就修正启动类型后重启 |
+| 温度传感器不可读 | 驱动正常在运行，但这块板/这颗 U 的传感器不支持 | 看导出 JSON 的 `sensor_diagnostics` |
 | 需管理员权限 | 非管理员运行（传感器需提权） | 用带 manifest 的 EXE |
 
 导出 JSON 里含 `sensor_diagnostics`：`pawnio_installed` / `pawnio_running` /
-`dotnet_runtime`，远程排查直接看这三项即可。
+`pawnio_service_disabled` / `pawnio_service_state` / `dotnet_runtime`，
+远程排查直接看这几项即可。
+
+> 0.9.2 修正：`pawnio_running()` 以前只看 `Start != 4`，装好但服务没加载时
+> 会误报「正在运行」，于是提示错成「温度传感器不可读」。现在用
+> `advapi32.QueryServiceStatus` 查真实状态（ctypes，不启动子进程）。
 
 ### 驱动是怎么装上的（0.9.0）
 
 `utils/lhm/driver_install.py` 在采样线程开头调用 `ensure_installed()`：
 
-1. 已装且 `.sys` 在 → 直接返回（0 开销）；
+1. 已装（`.sys` 在）且未被禁用 → 直接返回（0 开销；服务是否已加载不影响，
+   PawnIO 是 `Start=3` 按需启动）；
 2. 未装 / 残留（`partial`）→ 从 `_MEIPASS/assets/pawnio/` 取出内嵌安装器，
-   校验 SHA256，解压到临时目录，静默执行 `-install -silent`；
+   校验 SHA256，解压到临时目录，静默执行 `-install -silent`（结束后 `rmtree` 清临时目录）；
 3. 装完重新检查注册表 + `.sys`，随后照常打开 LHM 会话。
 
 安装器返回码：`0` 成功 / `183` 已存在 / 其他失败（会记日志并在卡片提示）。
@@ -495,6 +501,7 @@ sensors_session: nodes=3, sensors=162, valued=86
 | 0.8.1 | 驱动缺失提示（`driver_status.py`）；内存卡片文案分档 |
 | 0.9.0 | **PawnIO 安装器内嵌 EXE，首次启动静默安装** |
 | 0.9.1 | 总览主板卡片加 BIOS 出厂日期 |
+| 0.9.2 | 修快速刷新 min/max 陈旧、骨架校验偏弱、热插拔硬件不刷新；`pawnio_running()` 改查真实服务状态；无 ImagePath 不再算已装；安装临时目录清理 |
 
 ## 相关文件
 

@@ -43,17 +43,23 @@ LHM 的“刷新”其实是两件事，开销差了两个数量级：
 |---|---|---|
 | `refresh()` | 完整刷新：`Accept` 全树 + 完整 dump | 62~110 ms |
 | `refresh_values()` | 只读值（保留各字段），可选 `max_age_s` 自动补偿一次 Accept | **2.4 ms** |
-| `refresh_values_for(categories, max_age_s)` | 只对指定类别的硬件 `Accept` | **6~7 ms/帧** |
+| `refresh_values_for(categories, max_age_s)` | 只对指定类别的硬件 `Accept`；**命中 `max_age_s` 的那一帧才真 Accept** | 读值帧 2.4 ms / Accept 帧取决于命中项（CPU 54~74 ms） |
 | `refresh_hardware(predicate)` | 手动精确控制刷哪几个硬件 | 取决于命中项 |
 
 两个关键实现细节：
 
 1. **骨架缓存**（`_sensor_meta`）：完整 dump 时记下每个传感器的静态字段
-   （name/type/unit/min/max/identifier/index/controllable），之后每帧只重读
-   `Value`。96~99 个传感器从 12 ms 降到 4 ms，且字段与完整 dump 逐项一致
-   （有测试校验）。硬件树结构变化时（热插拔）自动退回完整 dump。
+   （name/type/unit/identifier/index/controllable，以及当时的 min/max），之后
+   每帧只重读 `Value`，96~99 个传感器从 12 ms 降到 4 ms。
+   - `min` / `max` 会被 `Accept`（`hw.Update()`）改写，所以 `refresh_hardware()`
+     在 Accept 之后会**作废对应硬件的骨架缓存**，下一帧重建 —— 不会把旧的
+     min/max 一直带下去（0.9.2 修的 bug）。
+   - 缓存按「硬件 Identifier + 传感器数量 + **首尾传感器名字**」校验，硬件树
+     结构变化（热插拔、传感器重排）就退回完整 `_dump`。
+   - 以上行为由 `tests/test_lhm_fast_refresh.py` 覆盖（回退修复即失败）。
 2. **新鲜度控制**：`max_age_s=1.0` 表示“最多 1 秒必须真正 Accept 一次”。
    这样温度/负载不会读旧值，又不会每帧都让驱动重新采样。
+   从没被 Accept 过的硬件（新出现/热插拔）没有时间戳，会被强制先 Accept 一次。
 
 实时监控（`gui/live_cpu.py`）的参数：
 
@@ -62,7 +68,9 @@ LHM 的“刷新”其实是两件事，开销差了两个数量级：
 - 传感器组默认 **只开 cpu + motherboard**；`memory`（DIMM SPD）Open 要多花
   **4.6 秒**，默认不开。代价：内存卡片不显示 DIMM 温度
   （副标题留空，不再谎报“需管理员权限”）。
-  需要时在 `config.yaml` 里设 `lhm.memory_spd: true`（并在 `sensor_groups` 加 `memory`）。
+  需要时在 `config.yaml` 里设 `lhm.memory_spd: true` —— 采样线程的
+  `LiveCpuWorker._live_groups()` 只看这一项，**不需要**再改 `lhm.sensor_groups`
+  （那个是采集流程用的）。
 
 ## 4. 启动耗时构成（EXE，实测打点）
 

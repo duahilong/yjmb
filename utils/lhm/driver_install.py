@@ -24,15 +24,16 @@ ring0 特权操作，用户态程序无权执行。LibreHardwareMonitor 自身�
 
 | 情况 | 行为 |
 |---|---|
-| 已装且在运行 | 直接返回 ``already`` |
+| 已装（`.sys` 在）且未被禁用 | 直接返回 ``already``（服务是否已加载不影响，PawnIO 按需启动） |
 | 已装但被禁用（Start=4） | 返回 ``disabled``，由界面提示用户修正 |
-| 未装 + 有内嵌安装器 | 静默安装，返回 ``installed`` / ``failed`` |
+| 未装 / 卸载残留（``partial``） + 有内嵌安装器 | 静默安装，返回 ``installed`` / ``failed`` |
 | 未装 + 无内嵌安装器（源码运行） | 返回 ``missing`` |
 """
 from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -110,10 +111,16 @@ def _ensure_installed_locked() -> str:
     from utils.lhm import driver_status
 
     if driver_status.pawnio_installed():
-        if not driver_status.pawnio_running():
+        if driver_status.service_disabled():
             logger.warning("PawnIO 已安装但服务被禁用（Start=4），传感器不可用")
             return "disabled"
+        # 已装且未被禁用：PawnIO 是 Start=3 按需启动，服务此刻没在跑是正常的，
+        # LHM 打开会话时会加载它 —— 这里不能因为「没在运行」就重装。
         return "already"
+
+    state = driver_status.install_state()
+    if state == "partial":
+        logger.info("检测到 PawnIO 卸载残留（注册表键在、.sys 不在），重新安装")
 
     path = installer_path()
     if not path:
@@ -157,12 +164,12 @@ def _ensure_installed_locked() -> str:
         logger.exception("PawnIO 安装失败")
         return "error"
     finally:
+        # 安装器可能在同目录留下子目录/临时文件，os.remove + os.rmdir 清不掉，
+        # 会残留 3.4MB；用 rmtree 一次清干净（失败只记日志，不影响结果）。
         try:
-            for name in os.listdir(workdir):
-                os.remove(os.path.join(workdir, name))
-            os.rmdir(workdir)
-        except Exception:
-            pass
+            shutil.rmtree(workdir, ignore_errors=True)
+        except Exception:  # pragma: no cover - rmtree(ignore_errors) 基本不抛
+            logger.debug("清理临时目录失败: %s", workdir)
 
 
 def reset_cache() -> None:

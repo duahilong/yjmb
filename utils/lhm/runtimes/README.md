@@ -41,8 +41,13 @@
 | `System.Numerics.Vectors.dll` | 4.5.0（`lib/net46/`） | 可选 |
 | `Microsoft.Win32.Registry.dll` | 5.0.0 | 可选 |
 
-标"可选"的几项版本都老于 .NET Framework 4.8 自带的同名程序集，运行时会被
-系统程序集覆盖，实测删掉也能正常跑；留着是为了被裁剪过 .NET 4.x 的环境。
+标"可选"的几项版本都老于 .NET Framework 4.8 自带的同名程序集，运行时通常会被
+系统程序集覆盖。**但"可选"只表示 `loader._OPTIONAL_DLLS` 里缺了不阻止加载**，
+不代表删掉一定没事：下面「踩过的坑」2、3 条记录过缺
+`System.Runtime.CompilerServices.Unsafe` / `System.Numerics.Vectors` 会直接
+`FileNotFoundException` / `TypeLoadException`（在 net10.0 资产上实测）。
+这两处说法曾经互相矛盾，**没有人在 net472 资产上逐个删除验证过**，所以结论是：
+打包时 13 个 DLL 全部保留，不要因为标了"可选"就删。
 
 ### 踩过的坑（换 DLL 时注意）
 
@@ -85,13 +90,17 @@ net10.0 资产。`loader.py` 的 coreclr 分支按 LHM DLL 的 TFM 选**最低**
 
 ## 驱动
 
-CPU 温度/功耗、主板 SuperIO、内存 SPD 需要 PawnIO 内核驱动：
+CPU 温度/功耗、主板 SuperIO、内存 SPD 需要 PawnIO 内核驱动。
 
-```powershell
-winget install PawnIO
-```
+**用户不需要手动装**：`HWInfo.exe` 内嵌了官方安装器
+（`assets/pawnio/PawnIO_setup.exe`，3.4MB），首次启动时在采样线程里静默安装，
+装完同一进程即可读到温度/风扇/DIMM（0.9.0 起）。细节见
+[`assets/pawnio/README.md`](../../../assets/pawnio/README.md) 与
+`utils/lhm/driver_install.py`。
 
-没有驱动时 LHM 仍可加载，但上述传感器会读不到（返回 null）。
+`winget install PawnIO` 只在**源码运行 / CLI 版**（没有内嵌安装器或没有管理员
+权限）时才需要手动执行。没有驱动时 LHM 仍可加载，但上述传感器会读不到
+（返回 null），界面会分档说明原因（缺驱动 / 服务未运行 / 权限）。
 
 ## 许可证
 

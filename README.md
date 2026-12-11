@@ -14,7 +14,8 @@
   - 宽度不足时参数折行而非省略；采样只在总览页运行，切页即停
   - 读不到就说清原因：`0 W · 温度需 PawnIO 驱动` / `需管理员权限` /
     `内存条无温度传感器`（不编造数值、不甩锅权限）
-  - **每帧只花 6~7ms**：只刷新 CPU/主板/内存，传感器值走骨架缓存
+  - **刷新开销压到个位数毫秒**：只刷 CPU/主板/内存（跳过显卡与存储），传感器值走
+    骨架缓存，读值帧约 2.4ms；读数超过 1 秒才真做一次硬件刷新
     （详见 [docs/lhm-performance.md](docs/lhm-performance.md)）
 - **CPU 风扇自动识别**：SuperIO 风扇只按通道编号命名（`Fan #1`…`Fan #N`），
   程序按「配置覆盖 → 只有一路在转 → 转速波动最大」三档判定哪路是 CPU 风扇，
@@ -150,7 +151,7 @@ gui:
 
 ```bash
 build\build.bat
-# 产物: dist\HWInfo.exe（单文件 GUI，约 57 MB）
+# 产物: dist\HWInfo.exe（单文件 GUI，约 60 MB）
 ```
 
 打包包含 `data/pci.ids`、应用图标、`config/default.yaml`、

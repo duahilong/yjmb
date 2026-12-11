@@ -72,10 +72,14 @@ def _number(value) -> float | None:
 
 
 def fans_from_snapshot(snapshot) -> list[dict]:
-    """主板组里的全部风扇通道：``[{"name","rpm","control","node"}]``。
+    """主板组里的全部风扇通道：``[{"name","rpm","control","node","key"}]``。
 
     ``Control``（PWM 百分比）与 ``Fan`` 同名配对——LHM 对同一路输出两个传感器，
     名字完全一致，所以直接用名字做 key 就能配上，不需要额外 IO。
+
+    ``key`` 是历史序列的键：同一块板上通道名唯一时就是名字本身；多块 SuperIO
+    出现同名通道（如两块芯片都有 ``Fan #1``）时加上节点名，避免两路转速串进
+    同一条历史、互相污染波动判定。
     """
     if snapshot is None or not getattr(snapshot, "available", False):
         return []
@@ -93,13 +97,20 @@ def fans_from_snapshot(snapshot) -> list[dict]:
                 controls.setdefault(name, _number(sensor.get("value")))
             elif kind == FAN_TYPE:
                 readings.append((name, _number(sensor.get("value"))))
+        node_name = (node.get("name") or "").strip()
         for name, rpm in readings:
             fans.append({
                 "name": name,
                 "rpm": rpm,
                 "control": controls.get(name),
-                "node": (node.get("name") or "").strip(),
+                "node": node_name,
+                "key": name,
             })
+
+    duplicated = {fan["name"] for fan in fans if sum(1 for other in fans if other["name"] == fan["name"]) > 1}
+    for fan in fans:
+        if fan["name"] in duplicated and fan["node"]:
+            fan["key"] = f"{fan['node']}|{fan['name']}"
     return fans
 
 
@@ -149,10 +160,11 @@ class FanPicker:
             rpm = fan["rpm"]
             if rpm is None:
                 continue
-            series = self._history.get(fan["name"])
+            key = fan.get("key") or fan["name"]
+            series = self._history.get(key)
             if series is None:
                 series = deque(maxlen=self._window)
-                self._history[fan["name"]] = series
+                self._history[key] = series
             series.append(rpm)
         self._last = fans
         return fans
@@ -216,7 +228,7 @@ class FanPicker:
         second_cv = -1.0
         top_fan = None
         for fan in spinning:
-            series = self._history.get(fan["name"])
+            series = self._history.get(fan.get("key") or fan["name"])
             if series is None or len(series) < self._min_samples:
                 return None  # 样本还不够，先不判
             cv = _coefficient_of_variation(series)
@@ -233,8 +245,18 @@ class FanPicker:
         return top_fan
 
     def history(self, name: str) -> list[float]:
-        """某一路的历史转速（调试 / 测试用）。"""
-        return list(self._history.get(name, ()))
+        """某一路的历史转速（调试 / 测试用）。
+
+        传通道名即可（``"Fan #2"``）；多节点同名时也可以传完整 key
+        （``"ITE IT8613E|Fan #2"``）。
+        """
+        series = self._history.get(name)
+        if series is not None:
+            return list(series)
+        for key, values in self._history.items():
+            if key.endswith(f"|{name}"):
+                return list(values)
+        return []
 
 
 def _decided(base: dict, fan: dict, confidence: str) -> dict:
@@ -253,6 +275,10 @@ def fan_rows(fans: list[dict]) -> list[tuple[str, str]]:
     """把风扇列表转成属性行：``("风扇 #2", "1267 RPM · PWM 60%")``。
 
     未接的风扇位（转速 0 且无 PWM）不展示，避免主板页面全是 0 RPM 噪音。
+
+    标签规则：只有**以 ``Fan`` 开头**的裸通道名才补成「风扇 #N」；
+    ``CPU Fan`` / ``GPU Fan`` 这类固件已经给了语义的名字原样保留
+    （旧实现会把它们显示成别扭的「风扇 CPU」）。
     """
     rows: list[tuple[str, str]] = []
     for fan in fans or []:
@@ -265,7 +291,11 @@ def fan_rows(fans: list[dict]) -> list[tuple[str, str]]:
             parts.append(f"{rpm:.0f} RPM")
         if control is not None:
             parts.append(f"PWM {control:.0f}%")
-        label = f"风扇 {fan['name'].replace('Fan', '').strip()}" if "Fan" in fan["name"] else fan["name"]
+        name = str(fan.get("name") or "").strip()
+        if name.lower().startswith("fan"):
+            label = f"风扇 {name[3:].strip()}".rstrip()
+        else:
+            label = name
         rows.append((label, " · ".join(parts)))
     return rows
 

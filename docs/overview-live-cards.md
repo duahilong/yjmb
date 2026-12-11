@@ -200,14 +200,16 @@ LHM 对 SuperIO / EC 风扇一律按**芯片通道号**命名（`Fan #1` … `Fa
 | 做法 | 每帧耗时 |
 |---|---|
 | 全量 `Accept` + 完整 dump（旧） | **62~81 ms** |
-| 只 `Accept` CPU/主板/内存 + 只读值（现在） | **6~7 ms** |
+| 读值帧（骨架缓存，不 Accept） | **约 2.4 ms** |
+| 命中 `max_age_s=1.0` 的那一帧（只 Accept CPU/主板/内存） | 取决于命中项，CPU 约 54~74 ms |
 
 - 用 `LhmSession.refresh_values_for(("cpu","motherboard","memory"), max_age_s=1.0)`：
   跳过显卡（91.7ms）与存储（机械盘 144.7ms）的刷新；
   读数超过 1 秒才真正 `Accept` 一次，保证温度不读旧值。
 - 传感器组默认**不含 memory**：DIMM SPD 的 `Open` 要多花 4.6 秒，
   会让首帧 CPU 温度拖到 5 秒后才出现（现在是 **0.97 秒**）。
-  需要 DIMM 温度时在 `config.yaml` 设 `lhm.memory_spd: true`。
+  需要 DIMM 温度时在 `config.yaml` 设 `lhm.memory_spd: true`（只看这一项，
+  不需要动 `lhm.sensor_groups`）。
 - 没有 SPD 数据时，内存卡片副标题留空（不写「需管理员权限」误导用户）。
 
 细节与完整数据见 [docs/lhm-performance.md](lhm-performance.md)。

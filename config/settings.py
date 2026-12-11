@@ -148,8 +148,11 @@ class Settings:
         已知主板时可以用这里钉死：
 
             fan_mapping:
-              board: "H510M LIGHTXY"\n              cpu: "Fan #2"\n
-        只读一次字典，不涉及文件 IO（配置在启动时已加载）。
+              board: "H510M LIGHTXY"
+              cpu: "Fan #2"
+
+        注意：``Settings()`` 每次实例化都会**重新读一遍 YAML**（没有缓存），
+        所以调用方要复用同一个实例，别在热路径上反复 new。
         """
         section = self._config.get("fan_mapping")
         if not isinstance(section, dict):

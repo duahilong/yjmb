@@ -67,8 +67,19 @@ def test_disabled_service_is_reported(monkeypatch):
 
     driver_install.reset_cache()
     monkeypatch.setattr(driver_status, "pawnio_installed", lambda: True)
-    monkeypatch.setattr(driver_status, "pawnio_running", lambda: False)
+    monkeypatch.setattr(driver_status, "service_disabled", lambda: True)
     assert driver_install.ensure_installed(force=True) == "disabled"
+
+
+def test_installed_but_service_not_started_is_already(monkeypatch):
+    """PawnIO 是 Start=3 按需启动：装好但服务此刻没在跑，不该重装、也不该报「禁用」。"""
+    from utils.lhm import driver_status
+
+    driver_install.reset_cache()
+    monkeypatch.setattr(driver_status, "pawnio_installed", lambda: True)
+    monkeypatch.setattr(driver_status, "service_disabled", lambda: False)
+    monkeypatch.setattr(driver_status, "pawnio_running", lambda: False)
+    assert driver_install.ensure_installed(force=True) == "already"
 
 
 def test_missing_installer_is_reported(monkeypatch, tmp_path):

@@ -310,6 +310,9 @@ class LhmSession:
                     except Exception:
                         pass
                     self._updated_at[ident] = now
+                    # Accept 会改写传感器的 Min/Max（以及可能增删传感器），
+                    # 骨架缓存必须作废，否则快速路径会把旧的 min/max 一直带下去。
+                    self._sensor_meta.pop(ident, None)
                     continue
                 # 未选中的：递归进去看子硬件（例如主板下的 SuperIO）
                 for sub in _iter_sub_hardware(hw):
@@ -325,12 +328,14 @@ class LhmSession:
                         except Exception:
                             pass
                         self._updated_at[sident] = now
+                        self._sensor_meta.pop(sident, None)
 
     def refresh_values_for(self, categories, max_age_s: float | None = 1.0):
         """只刷新指定类别的硬件（按 LHM 的 ``HardwareType`` 映射到类别）。
 
-        实时监控用 ``("cpu", "motherboard", "memory")``：跳过显卡与存储，
-        每帧从 62~81ms 降到 20~40ms（随 CPU 温度采样节奏而定）。
+        实时监控用 ``("cpu", "motherboard", "memory")``：跳过显卡与存储。
+        命中 ``max_age_s`` 的那一帧会真做一次 ``Accept``（成本取决于命中项，
+        CPU 约 54~74ms），其余帧只读缓存值（约 2.4ms）。
         """
         wanted = set(categories or ())
 
@@ -348,10 +353,15 @@ class LhmSession:
         return self.refresh_values(max_age_s=None)
 
     def _target_age_s(self, wanted: set, predicate) -> float:
-        """选中硬件里最久没被刷新的那个有多老了（秒）。"""
+        """选中硬件里最久没被刷新的那个有多老了（秒）。
+
+        - 一个都没命中（该类别没开/没这类硬件）→ ``0.0``，这一帧不必 Accept；
+        - 命中了但从没有过时间戳（新出现/热插拔的硬件）→ ``1e9``，强制先 Accept，
+          否则它会一直读着「从没采过」的值。
+        """
         if not self._updated_at:
             return 1e9
-        oldest = 1e9
+        oldest: float | None = None
         now = time.perf_counter()
         try:
             hardware = list(self._computer.Hardware)
@@ -364,16 +374,25 @@ class LhmSession:
                 htype = str(hw.HardwareType)
             except Exception:
                 continue
-            if predicate(name, htype, ident) and ident in self._updated_at:
-                oldest = min(oldest, now - self._updated_at[ident])
+            if predicate(name, htype, ident):
+                stamp = self._updated_at.get(ident)
+                if stamp is None:
+                    return 1e9
+                age = now - stamp
+                oldest = age if oldest is None else min(oldest, age)
             for sub in _iter_sub_hardware(hw):
                 try:
                     sident = str(sub.Identifier)
-                    if predicate(str(sub.Name), str(sub.HardwareType), sident) and sident in self._updated_at:
-                        oldest = min(oldest, now - self._updated_at[sident])
+                    if not predicate(str(sub.Name), str(sub.HardwareType), sident):
+                        continue
                 except Exception:
                     continue
-        return oldest if oldest < 1e8 else (now - min(self._updated_at.values()))
+                stamp = self._updated_at.get(sident)
+                if stamp is None:
+                    return 1e9
+                age = now - stamp
+                oldest = age if oldest is None else min(oldest, age)
+        return 0.0 if oldest is None else oldest
 
 
     def _dump(self, hardware, depth: int) -> dict:
@@ -415,8 +434,12 @@ class LhmSession:
         ``_dump`` 每个传感器要读 value/min/max/control/name/identifier/index
         七次，96 个传感器约 12ms；只读 value 约 2ms。
 
-        安全性：缓存按“硬件 Identifier + 传感器数量 + 首尾名字”校验，
-        硬件树结构变了（热插拔硬盘/外接显卡）就自动退回完整 ``_dump``。
+        安全性：
+        - 缓存按「硬件 Identifier + 传感器数量 + 首尾传感器名字」校验，
+          硬件树结构变了（热插拔硬盘/外接显卡、传感器重排）就退回完整 ``_dump``；
+        - ``min`` / ``max`` 会被 ``Accept``（``hw.Update()``）改写，所以
+          :meth:`refresh_hardware` 在 Accept 之后会作废对应硬件的骨架缓存，
+          下一帧重建骨架 —— **不会把旧的 min/max 一直带下去**。
         """
         key = ""
         try:
@@ -441,7 +464,9 @@ class LhmSession:
                 live = list(hardware.Sensors)
             except Exception:
                 live = []
-            if len(live) == count:
+            # 校验：数量 + 首尾传感器的名字。只比数量不够——传感器同数量但顺序
+            # 或名字变了（换驱动模块、硬件树重排）会把 A 的值安到 B 的名字上。
+            if len(live) == count and _edges_match(live, skeletons):
                 sensors_ok = True
                 dumped = []
                 for sensor, skeleton in zip(live, skeletons):
@@ -573,7 +598,11 @@ def _safe_str(obj, attr: str) -> str:
 
 
 def _skeleton(dumped: dict) -> dict:
-    """传感器骨架：快速刷新时只替换其中的 ``value``。"""
+    """传感器骨架：快速刷新时只替换其中的 ``value``。
+
+    ``min`` / ``max`` 只是「上一次完整 dump 时的快照」：它们由 ``Accept``
+    改写，所以每次真 Accept 之后骨架会被作废重建（见 ``refresh_hardware``）。
+    """
     return {
         "type": dumped.get("type"),
         "unit": dumped.get("unit"),
@@ -584,6 +613,22 @@ def _skeleton(dumped: dict) -> dict:
         "max": dumped.get("max"),
         "controllable": dumped.get("controllable"),
     }
+
+
+def _edges_match(live, skeletons) -> bool:
+    """骨架与实时传感器列表是否对得上：只比首尾两个传感器的名字。
+
+    比数量便宜（多两次托管调用），又能在「数量没变但顺序/名字变了」时
+    识别出结构变化并退回完整 dump。
+    """
+    if not skeletons:
+        return True
+    try:
+        first = str(live[0].Name)
+        last = str(live[-1].Name)
+    except Exception:
+        return False
+    return first == skeletons[0].get("name") and last == skeletons[-1].get("name")
 
 
 def _dump_sensor(sensor) -> dict:

@@ -3,9 +3,10 @@ utils/lhm/loader.py - 懒加载 LHM 托管程序集
 
 设计要点（每条都有实测依据，改动前请先看 docs/lhm-integration.md）：
 
-1. **必须走 coreclr**：LHM 0.9.6 的托管依赖面向 .NET 8/9/10，pythonnet 默认的
-   .NET Framework 4.x 加载器加载不了。具体用哪个 coreclr 版本由
-   ``_configure_runtime()`` 按 LHM DLL 的 TFM 选，见那里的注释（选错版本是
+1. **默认走 netfx（.NET Framework 4.x）**：`runtimes/` 里是 LHM 0.9.6 的
+   **net472** 资产，.NET Framework 4.8 是 Win10/11 系统组件，用户零安装。
+   只有显式设 ``HWINFO_DOTNET_RUNTIME=coreclr`` 才回退到 coreclr，那时用哪个
+   coreclr 版本由 ``_configure_runtime()`` 按 LHM DLL 的 TFM 选（选错版本是
    其他机器上 “Failed to create a .NET runtime (coreclr)” 的根因）。
 2. **所有 DLL 必须平铺在同一目录**：按 TFM 分子目录会解析不到依赖。
 3. **失败一律不抛异常**，返回带 ``error`` 的 ``LhmRuntime``，由上层决定降级。
@@ -288,32 +289,6 @@ def _configure_runtime() -> bool:
     return True
 
 
-def _setup_bundled_coreclr() -> bool:
-    """若带齐了 **net10.0 资产 + .NET 10 运行时**，就用 coreclr 加载。
-
-    **不能和 net472 资产混用**：net472 的 LHM 依赖
-    ``System.Threading.Mutex(Boolean, String, Boolean ByRef, MutexSecurity)``，
-    这个重载在 .NET Core / 5+ 里已被移除，coreclr 下 ``Computer.Open()`` 会报
-    ``Method not found: Mutex..ctor(...)``（实测）。
-
-    因此只有把 ``utils/lhm/runtimes`` 换成 net10.0 资产时才该走这里；
-    默认发行包是 net472 + .NET Framework，不会走到。
-    """
-    root = bundled_dotnet_root()
-    if not root:
-        return False
-    chosen = _prefer_lowest(_bundled_runtime_specs(root))
-    if chosen is None:
-        return False
-    os.environ["DOTNET_ROOT"] = root
-    os.environ["PYTHONNET_CORECLR_DOTNET_ROOT"] = root
-    os.environ["PYTHONNET_CORECLR_RUNTIME_VERSION"] = (
-        f"{chosen.version_info[0]}.{chosen.version_info[1]}"
-    )
-    os.environ["PYTHONNET_RUNTIME"] = "coreclr"
-    return True
-
-
 def _has_netfx() -> bool:
     """系统是否装了 .NET Framework 4.6+（Win10/11 自带 4.8，一般总是 True）。"""
     try:
@@ -353,6 +328,12 @@ def _prefer_lowest(specs: list):
     选版本：优先满足 LHM DLL 的 TFM 主版本（net10 → net9 → net8），取其中
     **最低**的那个（运行时低→高向上兼容）；连匹配的 TFM 都没有就取最低版本。
     绝不取“最高版本”—— 那正是换机器就报 “Failed to create a .NET runtime” 的原因。
+
+    **已知局限**：这里并不知道 `runtimes/` 里 DLL 的真实 TFM，所以「一个匹配
+    主版本都没有」时会退而求其次返回最低版本，那个版本可能与资产不兼容
+    （net10 资产 + 只有 net8 运行时 → “Could not load type MemoryMarshal”）。
+    这条路径只在显式 ``HWINFO_DOTNET_RUNTIME=coreclr`` 时才走；默认的
+    net472 + netfx 不受影响。
     """
     cores = [s for s in specs if getattr(s, "name", "") == "Microsoft.NETCore.App"]
     if not cores:

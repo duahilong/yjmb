@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.9.2] - 2026-12-11
+
+0.9.1 复查后的一轮修正：3 个真 bug + 若干小问题，文档同步。
+
+### Fixed
+
+- **快速刷新会把 `min` / `max` 冻死在第一次完整 dump 的值**。
+  `refresh_hardware()` 真做 `Accept`（`hw.Update()`）之后，传感器的 Min/Max
+  会被驱动改写，但骨架缓存（`_sensor_meta`）没有作废，快速路径只替换
+  `value`，于是 min/max 永远是首次 dump 的旧值。现在 Accept 之后会作废
+  对应硬件的骨架缓存，下一帧重建。GUI 目前不显示 min/max，影响的是导出
+  JSON 与以后要加的「最低/最高」展示。
+- **骨架缓存校验比文档写的弱**：docstring 说按「数量 + 首尾名字」校验，
+  实际只比数量。传感器同数量但重排/改名时，会把 A 的值安到 B 的名字上。
+  现在补上首尾传感器名字校验。
+- **热插拔进来的硬件永远不会被 Accept**：`_target_age_s()` 只统计已经有
+  时间戳的硬件，没时间戳的（新出现的）被跳过，最后还可能落到「别的硬件
+  都很新」的兜底值上，于是这根新硬件一直读着从没采过的值。现在没有时间戳
+  的命中项直接判为「必须先刷新」；一个都没命中（该类别没开）则返回 0，不做
+  无谓的 Accept。
+- **`pawnio_running()` 名不副实**：只看 `Start != 4` 且 `.sys` 在，不查服务
+  是否真的在运行。而 PawnIO 默认是 `Start=3` 按需启动，装好但服务还没被
+  LHM 加载时旧实现会误报「正在运行」，界面于是把读不到温度说成
+  「温度传感器不可读」，而不是「温度需启动 PawnIO 驱动」。现在用
+  `advapi32.QueryServiceStatus` 查真实状态（ctypes，**不启动子进程**）。
+- **注册表键存在但没有 `ImagePath` 时被当成「已安装」**：与 0.9.0 修的
+  「卸载残留被误判为已安装」是同一类问题，只是换了个分支；此时会跳过安装，
+  温度永远读不到。现在按未安装处理，交给安装器幂等重装。
+- **`ensure_installed()` 把「已装但服务没在跑」判成 `disabled`**：
+  按需启动的驱动此刻没加载是正常的，不该报「被禁用」更不该重装。
+  现在用 `service_disabled()`（`Start=4`）区分。
+- **安装器的临时目录清不干净**：`os.remove` + `os.rmdir` 遇到安装器留下的
+  子目录就失败，会残留 3.4MB。改用 `shutil.rmtree`。
+
+### Changed
+
+- `driver_status.diagnostics()` 新增 `pawnio_service_disabled` /
+  `pawnio_service_state`（导出 JSON 与 `--debug` 可见，远程排查更准）。
+- `install_state()` 不再是死代码：`ensure_installed()` 用它识别
+  「卸载残留（`partial`）」并记日志。
+- `fan_pick.fan_rows()` 标签规则收紧：只有以 `Fan` 开头的裸通道名才补成
+  「风扇 #N」，`CPU Fan` / `GPU Fan` 这类固件已给语义的名字原样保留
+  （旧实现会显示成别扭的「风扇 CPU」）。
+- `FanPicker` 的转速历史按「节点 + 通道名」区分：多块 SuperIO 出现同名通道
+  （两块芯片都有 `Fan #1`）时不再串进同一条历史互相污染波动判定。
+- 采样线程里 `Settings()` 只实例化一次（`Settings()` 每次都会重读两个 YAML，
+  原来 `_live_groups()` / `_build_picker()` 各 new 一次）；风扇提示原因
+  （注册表 + SCM 查询）缓存 10 秒。
+- 删除死代码 `loader._setup_bundled_coreclr()`；`loader` 模块 docstring
+  第 1 条从「必须走 coreclr」改为「默认 netfx」；`_prefer_lowest()` 的
+  docstring 补上已知局限（没有匹配 TFM 时仍返回最低版本，可能与资产不兼容）。
+
+### Tests
+
+- 新增 `tests/test_lhm_fast_refresh.py`（6 项）：骨架缓存字段一致性、
+  Accept 后 min/max 必须更新（**回退修复即失败**）、名字/数量变化退回完整
+  dump、`_target_age_s` 的两个边界。
+- `tests/test_driver_status.py` 扩到 15 项：服务真实状态语义、无 ImagePath
+  判未安装、`\SystemRoot\` 前缀展开、诊断字段。
+- `tests/test_driver_install.py` 新增「已装但服务未启动 → `already`」。
+- 全量：**357 passed / 4 skipped**（0.9.1 为 340 / 4）。
+
+### Docs
+
+- `docs/lhm-performance.md`：骨架缓存一节改为如实描述（min/max 在 Accept
+  后重建，且**现在真的有测试**）；`refresh_values_for` 的口径统一为
+  「命中 max_age 的那一帧才 Accept」。
+- `utils/lhm/runtimes/README.md`：驱动一节改为「EXE 内嵌安装器自动装」；
+  修正「可选 DLL」与「踩过的坑」自相矛盾的表述。
+- `README.md`：打包体积统一为约 60 MB（57 MB + 3.4 MB 安装器）。
+- `docs/lhm-integration.md`：版本时间线补 0.9.2；驱动排查表补「服务未运行」。
+
 ## [0.9.1] - 2026-12-11
 
 ### Changed

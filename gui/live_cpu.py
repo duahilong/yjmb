@@ -19,6 +19,7 @@ gui/live_cpu.py - 总览页 CPU 卡片的实时采样线程
 """
 from __future__ import annotations
 
+import time
 from collections import deque
 
 from PySide6.QtCore import QThread, Signal
@@ -35,6 +36,8 @@ SENSOR_MAX_AGE_S = 1.0
 #: 实时监控只刷新这几类硬件。跳过显卡（91.7ms）与存储（机械盘 144.7ms），
 #: 否则每次刷新都要等它们，而对总览的 CPU/内存卡片毫无用处。
 LIVE_CATEGORIES = ("cpu", "motherboard", "memory")
+#: 读不到温度时的那句原因（注册表 + SCM 查询）缓存多久
+HINT_CACHE_S = 10.0
 
 
 class LiveCpuWorker(QThread):
@@ -163,11 +166,14 @@ class LiveCpuWorker(QThread):
             # 驱动必须在打开 LHM 会话之前就位，否则温度/风扇/DIMM 全是 null
             self._ensure_driver()
 
+            # 配置只读一次（Settings() 每次实例化都会重读 YAML）
+            settings = self._load_settings()
+
             # 内存组读 DIMM SPD 需要约 2.3 秒（一次性开销），换来每根内存条的
             # 温度；之后每次 refresh 只多约 30ms。
             session = LhmSession(
                 enable_sensors=True,
-                sensor_groups=self._live_groups(),
+                sensor_groups=self._live_groups(settings),
             )
             if not session.available:
                 self.sensor_error.emit(session.error or "传感器不可用")
@@ -177,45 +183,81 @@ class LiveCpuWorker(QThread):
                 # 非管理员能开的组很少，仍保留实例但不会有温度
                 self.sensor_error.emit("需要管理员权限才能读取 CPU 温度与风扇")
             self._session = session
-            self._picker = self._build_picker()
+            self._picker = self._build_picker(settings)
         except Exception as exc:  # pragma: no cover - 取决于运行环境
             logger.debug("打开实时传感器失败: %s", exc)
             self.sensor_error.emit(str(exc))
 
     @staticmethod
-    def _live_groups() -> tuple[str, ...]:
+    def _live_groups(settings=None) -> tuple[str, ...]:
         """实时采样开哪些组。
 
         ``memory``（DIMM SPD）实测 open 要 **4.6 秒**，是首帧温度慢的元凶；
         而它只用来取 DIMM 温度/时序。默认不开（配置 ``lhm.memory_spd``），
         这样 CPU 温度在 0.5 秒内就能出来，而不是等 5 秒。
+
+        ``settings`` 传进来就复用同一个实例 —— ``Settings()`` 每次实例化都会
+        重读一遍 YAML，采样线程里不要反复 new。
         """
         groups = ["cpu", "motherboard"]
         try:
-            from config.settings import Settings
+            if settings is None:
+                from config.settings import Settings
 
-            if Settings().lhm_memory_spd():
+                settings = Settings()
+            if settings.lhm_memory_spd():
                 groups.append("memory")
         except Exception:  # pragma: no cover - 配置读取失败按不开处理
             pass
         return tuple(groups)
 
     @staticmethod
-    def _build_picker():
+    def _load_settings():
+        """读一次配置（采样线程里用，不在启动首帧做）。失败返回 ``None``。"""
+        try:
+            from config.settings import Settings
+
+            return Settings()
+        except Exception:  # pragma: no cover - 配置异常不应影响采样
+            return None
+
+    @staticmethod
+    def _build_picker(settings=None):
         """CPU 风扇判定器（可能被 config.yaml 的 fan_mapping 覆盖）。
 
         配置读取放在线程里这一刻才做："启动首帧"不碰 YAML、不碰文件系统。
         """
         try:
-            from config.settings import Settings
             from utils.lhm.fan_pick import FanPicker
 
-            return FanPicker(mapping=Settings().fan_mapping())
+            if settings is None:
+                settings = LiveCpuWorker._load_settings()
+            mapping = settings.fan_mapping() if settings is not None else {}
+            return FanPicker(mapping=mapping)
         except Exception as exc:  # pragma: no cover - 配置异常不应影响采样
             logger.debug("风扇判定器初始化失败，改用默认规则: %s", exc)
             from utils.lhm.fan_pick import FanPicker
 
             return FanPicker()
+
+    def _sensor_hint(self) -> str:
+        """读不到温度时给界面的一句话原因；结果缓存 10 秒。
+
+        ``driver_status.sensor_hint()`` 要读注册表 + 查 SCM 服务状态，
+        虽然都是毫秒级，但没必要每个传感器帧都查一遍。
+        """
+        now = time.monotonic()
+        cached = getattr(self, "_hint_cache", None)
+        if cached is not None and now - cached[0] < HINT_CACHE_S:
+            return cached[1]
+        try:
+            from utils.lhm import driver_status
+
+            hint = driver_status.sensor_hint()
+        except Exception:  # pragma: no cover
+            hint = "温度传感器不可读"
+        self._hint_cache = (now, hint)
+        return hint
 
     def _read_sensors(self) -> dict | None:
         if self._session is None:
@@ -245,12 +287,7 @@ class LiveCpuWorker(QThread):
 
         temp = snapshot.first_value("cpu", "Temperature", "CPU Package")
         power = snapshot.first_value("cpu", "Power", "CPU Package")
-        try:
-            from utils.lhm import driver_status
-
-            hint = driver_status.sensor_hint()
-        except Exception:  # pragma: no cover
-            hint = "温度传感器不可读"
+        hint = self._sensor_hint()
         if temp is None and decision.get("rpm") is None and power is not None:
             # 只有功耗、没有温度与风扇：典型是「没装 PawnIO 驱动」或
             # 「主板传感器不可读」。CPU 负载同理由 LHM 提供时也会显示 0%，

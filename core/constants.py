@@ -9,7 +9,7 @@ try:
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hwinfo")
 except Exception:
-    VERSION = "0.9.1"
+    VERSION = "0.9.2"
 
 # 模块显示排序权重
 ORDER_MAP = {
