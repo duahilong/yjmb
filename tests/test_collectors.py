@@ -150,15 +150,27 @@ class TestOSCollector:
         mock_c.Win32_OperatingSystem.assert_not_called()
 
 
+def _wmi_router(mapping):
+    """按 WQL 里出现的类名返回对应假数据（模拟投影查询）。"""
+    def _query(wql):
+        for key, value in mapping.items():
+            if key in wql:
+                return value
+        return []
+    return _query
+
+
 # ============================================================
 # Storage 模块
 # ============================================================
 
 class TestStorageCollector:
     @patch("collectors.storage.get_wmi")
+    @patch("collectors.storage.StorageCollector._partition_map_from_msft",
+           return_value=None)
     @patch("collectors.storage.StorageCollector._get_physical_disk_map",
            return_value={})
-    def test_basic_fields(self, mock_physical, mock_wmi):
+    def test_basic_fields(self, mock_physical, mock_msft, mock_wmi):
         mock_c = MagicMock()
         mock_wmi.return_value = mock_c
 
@@ -172,8 +184,12 @@ class TestStorageCollector:
             DeviceID="\\\\.\\PHYSICALDRIVE0",
             Index=0,
         )
-        mock_c.Win32_DiskDrive.return_value = [drive]
-        mock_c.Win32_LogicalDisk.return_value = []
+        mock_c.query.side_effect = _wmi_router({
+            "Win32_DiskDrive": [drive],
+            "Win32_LogicalDisk": [],
+            "Win32_DiskDriveToDiskPartition": [],
+            "Win32_LogicalDiskToPartition": [],
+        })
 
         from collectors.storage import StorageCollector
         collector = StorageCollector()
@@ -186,9 +202,11 @@ class TestStorageCollector:
         assert disk["固件"] == "5B2QGXA7"
 
     @patch("collectors.storage.get_wmi")
+    @patch("collectors.storage.StorageCollector._partition_map_from_msft",
+           return_value=None)
     @patch("collectors.storage.StorageCollector._get_physical_disk_map",
            return_value={})
-    def test_nvme_detection(self, mock_physical, mock_wmi):
+    def test_nvme_detection(self, mock_physical, mock_msft, mock_wmi):
         mock_c = MagicMock()
         mock_wmi.return_value = mock_c
 
@@ -202,8 +220,12 @@ class TestStorageCollector:
             DeviceID="\\\\.\\PHYSICALDRIVE1",
             Index=1,
         )
-        mock_c.Win32_DiskDrive.return_value = [drive]
-        mock_c.Win32_LogicalDisk.return_value = []
+        mock_c.query.side_effect = _wmi_router({
+            "Win32_DiskDrive": [drive],
+            "Win32_LogicalDisk": [],
+            "Win32_DiskDriveToDiskPartition": [],
+            "Win32_LogicalDiskToPartition": [],
+        })
 
         from collectors.storage import StorageCollector
         result = StorageCollector().collect()
@@ -212,9 +234,11 @@ class TestStorageCollector:
         assert disk["类型"] == "SSD"
 
     @patch("collectors.storage.get_wmi")
+    @patch("collectors.storage.StorageCollector._partition_map_from_msft",
+           return_value=None)
     @patch("collectors.storage.StorageCollector._get_physical_disk_map",
            return_value={0: {"media_type": 4, "bus_type": 11}})
-    def test_msft_physical_disk_overrides_keywords(self, mock_physical, mock_wmi):
+    def test_msft_physical_disk_overrides_keywords(self, mock_physical, mock_msft, mock_wmi):
         """MediaType/BusType 应优先于型号关键词（修 SATA SSD 被猜成 NVMe/HDD）。"""
         mock_c = MagicMock()
         mock_wmi.return_value = mock_c
@@ -229,8 +253,12 @@ class TestStorageCollector:
             DeviceID="\\\\.\\PHYSICALDRIVE0",
             Index=0,
         )
-        mock_c.Win32_DiskDrive.return_value = [drive]
-        mock_c.Win32_LogicalDisk.return_value = []
+        mock_c.query.side_effect = _wmi_router({
+            "Win32_DiskDrive": [drive],
+            "Win32_LogicalDisk": [],
+            "Win32_DiskDriveToDiskPartition": [],
+            "Win32_LogicalDiskToPartition": [],
+        })
 
         from collectors.storage import StorageCollector
         disk = StorageCollector().collect()["磁盘列表"][0]
@@ -238,9 +266,11 @@ class TestStorageCollector:
         assert disk["接口"] == "SATA"
 
     @patch("collectors.storage.get_wmi")
+    @patch("collectors.storage.StorageCollector._partition_map_from_msft",
+           return_value=None)
     @patch("collectors.storage.StorageCollector._get_physical_disk_map",
            return_value={})
-    def test_scsi_ssd_is_not_misreported_as_nvme(self, mock_physical, mock_wmi):
+    def test_scsi_ssd_is_not_misreported_as_nvme(self, mock_physical, mock_msft, mock_wmi):
         """SCSI + 型号含 SSD 只能是 SATA，不能推断成 NVMe。"""
         mock_c = MagicMock()
         mock_wmi.return_value = mock_c
@@ -255,20 +285,26 @@ class TestStorageCollector:
             DeviceID="\\\\.\\PHYSICALDRIVE0",
             Index=0,
         )
-        mock_c.Win32_DiskDrive.return_value = [drive]
-        mock_c.Win32_LogicalDisk.return_value = []
+        mock_c.query.side_effect = _wmi_router({
+            "Win32_DiskDrive": [drive],
+            "Win32_LogicalDisk": [],
+            "Win32_DiskDriveToDiskPartition": [],
+            "Win32_LogicalDiskToPartition": [],
+        })
 
         from collectors.storage import StorageCollector
         disk = StorageCollector().collect()["磁盘列表"][0]
         assert disk["接口"] == "SATA"
 
     @patch("collectors.storage.get_wmi")
+    @patch("collectors.storage.StorageCollector._partition_map_from_msft",
+           return_value=None)
     @patch("collectors.storage.StorageCollector._get_physical_disk_map",
            return_value={})
-    def test_no_drives_raises(self, mock_physical, mock_wmi):
+    def test_no_drives_raises(self, mock_physical, mock_msft, mock_wmi):
         mock_c = MagicMock()
         mock_wmi.return_value = mock_c
-        mock_c.Win32_DiskDrive.return_value = []
+        mock_c.query.side_effect = _wmi_router({"Win32_DiskDrive": []})
 
         from collectors.storage import StorageCollector
         from core.base import CollectorError
@@ -388,6 +424,56 @@ class TestAudioCollector:
         assert result["音频设备列表"][0]["状态"] == "正常"
 
 
+class TestStoragePartitionMap:
+    """分区映射：优先 MSFT_Partition（实测 123ms），失败才回退关联类（352ms）。"""
+
+    def _drives(self):
+        return [
+            make_wmi_obj(DeviceID="\\\\.\\PHYSICALDRIVE0", Index=0),
+            make_wmi_obj(DeviceID="\\\\.\\PHYSICALDRIVE1", Index=1),
+        ]
+
+    def test_prefers_msft_partition(self):
+        from collectors.storage import StorageCollector
+
+        disk_info_map = {"C:": {"盘符": "C:"}, "E:": {"盘符": "E:"}}
+        fake_ns = MagicMock()
+        fake_ns.query.return_value = [
+            make_wmi_obj(DiskNumber=0, AccessPaths=["C:\\"]),
+            make_wmi_obj(DiskNumber=1, AccessPaths=["E:\\"]),
+            # 卷 GUID 路径不是盘符，必须忽略
+            make_wmi_obj(DiskNumber=1, AccessPaths=["\\\\?\\Volume{guid}\\"]),
+        ]
+        with patch("collectors.storage.get_wmi_namespace", return_value=fake_ns):
+            result = StorageCollector()._partition_map_from_msft(
+                self._drives(), disk_info_map)
+
+        assert result is not None
+        assert result["\\\\.\\PHYSICALDRIVE0"] == [{"盘符": "C:"}]
+        assert result["\\\\.\\PHYSICALDRIVE1"] == [{"盘符": "E:"}]
+        assert "MSFT_Partition" in fake_ns.query.call_args[0][0]
+
+    def test_returns_none_when_namespace_unavailable(self):
+        from collectors.storage import StorageCollector
+
+        with patch("collectors.storage.get_wmi_namespace",
+                   side_effect=Exception("no such namespace")):
+            assert StorageCollector()._partition_map_from_msft(
+                self._drives(), {"C:": {"盘符": "C:"}}) is None
+
+    def test_returns_none_when_nothing_matched(self):
+        """有盘符却一个都没匹配上 → 判为不可靠，交给回退链。"""
+        from collectors.storage import StorageCollector
+
+        fake_ns = MagicMock()
+        fake_ns.query.return_value = [
+            make_wmi_obj(DiskNumber=0, AccessPaths=[]),
+        ]
+        with patch("collectors.storage.get_wmi_namespace", return_value=fake_ns):
+            assert StorageCollector()._partition_map_from_msft(
+                self._drives(), {"C:": {"盘符": "C:"}}) is None
+
+
 # ============================================================
 # Network 模块
 # ============================================================
@@ -410,15 +496,18 @@ class TestNetworkCollector:
             PNPDeviceID="PCI\\VEN_10EC&DEV_8125",
             Index=1,
         )
-        mock_c.Win32_NetworkAdapter.return_value = [adapter]
-        mock_c.query.return_value = [
-            make_wmi_obj(
-                Index=1,
-                IPAddress=["192.168.1.100", "fe80::1"],
-                IPSubnet=["255.255.255.0"],
-                DefaultIPGateway=["192.168.1.1"],
-            )
-        ]
+        mock_c.query.side_effect = _wmi_router({
+            # 注意顺序：配置类名包含 "Win32_NetworkAdapter" 子串，必须先匹配
+            "Win32_NetworkAdapterConfiguration": [
+                make_wmi_obj(
+                    Index=1,
+                    IPAddress=["192.168.1.100", "fe80::1"],
+                    IPSubnet=["255.255.255.0"],
+                    DefaultIPGateway=["192.168.1.1"],
+                )
+            ],
+            "Win32_NetworkAdapter": [adapter],
+        })
 
         from collectors.network import NetworkCollector
         result = NetworkCollector().collect()
@@ -436,6 +525,16 @@ class TestNetworkCollector:
         assert "Win32_NetworkAdapterConfiguration" in config_query
         assert "SELECT Index" in config_query
         mock_c.Win32_NetworkAdapterConfiguration.assert_not_called()
+
+        # 网卡列表本身也要投影 + 只取物理网卡（实测 480ms → 226ms）
+        adapter_query = mock_c.query.call_args_list[0][0][0]
+        assert "Win32_NetworkAdapter" in adapter_query
+        assert "WHERE PhysicalAdapter=True" in adapter_query
+        assert "SELECT Name" in adapter_query
+        mock_c.Win32_NetworkAdapter.assert_not_called()
+
+        # 有线网卡 → 不该为它去跑 netsh 子进程（实测 84ms）
+        mock_wifi.assert_not_called()
 
     @patch("collectors.network.NetworkCollector._get_wifi_info", return_value=None)
     @patch("collectors.network.get_wmi")
@@ -455,8 +554,10 @@ class TestNetworkCollector:
             PNPDeviceID="PCI\\VEN_8086",
             Index=2,
         )
-        mock_c.Win32_NetworkAdapter.return_value = [adapter]
-        mock_c.query.return_value = []
+        mock_c.query.side_effect = _wmi_router({
+            "Win32_NetworkAdapterConfiguration": [],
+            "Win32_NetworkAdapter": [adapter],
+        })
 
         from collectors.network import NetworkCollector
         result = NetworkCollector().collect()

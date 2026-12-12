@@ -5,7 +5,19 @@ from core.base import BaseCollector, CollectorError
 from core.registry import register_collector
 from utils.wmi_helper import get_wmi
 from utils.format_utils import bps_to_gbps
+from utils.logger import get_logger
 from utils.registry import get_driver_version
+
+logger = get_logger(__name__)
+
+
+# 投影查询字段：只取真正用到的属性。
+# 实测（0.9.3 性能审查）：Win32_NetworkAdapter 全属性 480ms → 投影 303ms →
+# 投影 + PhysicalAdapter 过滤 226ms（22 张适配器，含虚拟网卡）。
+_ADAPTER_FIELDS = (
+    "Name", "AdapterType", "PNPDeviceID", "NetConnectionStatus", "Speed",
+    "Index", "Manufacturer", "MACAddress", "NetConnectionID", "PhysicalAdapter",
+)
 
 
 @register_collector
@@ -18,7 +30,7 @@ class NetworkCollector(BaseCollector):
         """采集网络设备信息"""
         try:
             c = get_wmi()
-            adapters = c.Win32_NetworkAdapter(PhysicalAdapter=True)
+            adapters = self._query_adapters(c)
         except Exception as e:
             raise CollectorError(self.name, f"无法访问网络设备信息: {e}")
 
@@ -28,28 +40,51 @@ class NetworkCollector(BaseCollector):
         # 获取网络配置（IP 等）
         config_map = self._build_config_map(c)
 
-        # 获取无线信息
-        wifi_info = self._get_wifi_info()
-
         adapter_list = []
+        need_wifi = False
         for adapter in adapters:
             # 过滤掉没有连接 ID 的虚拟适配器
             if not adapter.NetConnectionID and adapter.NetConnectionStatus != 2:
                 continue
 
-            info = self._parse_adapter(adapter, config_map, wifi_info)
-            if info:
-                adapter_list.append(info)
+            info = self._parse_adapter(adapter, config_map)
+            if not info:
+                continue
+            adapter_list.append(info)
+            if info["类型"] == "无线" and info["状态"] == "已连接":
+                need_wifi = True
 
         if not adapter_list:
             raise CollectorError(self.name, "未检测到有效网络适配器")
 
+        # netsh 是**子进程**（实测 84ms）：只有真的存在"已连接的无线网卡"才跑，
+        # 有线-only 或无线未连接的机器完全省掉（0.9.3 性能审查 Top 1）。
+        if need_wifi:
+            wifi_info = self._get_wifi_info()
+            if wifi_info:
+                for info in adapter_list:
+                    if info["类型"] == "无线" and info["状态"] == "已连接":
+                        info["SSID"] = wifi_info.get("SSID")
+                        info["信号_dBm"] = wifi_info.get("信号_dBm")
+
         return {"网卡列表": adapter_list}
+
+    @staticmethod
+    def _query_adapters(c):
+        """投影查询物理网卡；WMI 不支持 ``query`` 时回退到类方法。"""
+        wql = (f"SELECT {', '.join(_ADAPTER_FIELDS)} FROM Win32_NetworkAdapter "
+               "WHERE PhysicalAdapter=True")
+        try:
+            return c.query(wql)
+        except Exception:
+            logger.debug("网卡投影查询失败，回退类方法", exc_info=True)
+            return c.Win32_NetworkAdapter(PhysicalAdapter=True)
 
     def get_brief_fields(self) -> list[str]:
         return ["网卡列表"]
 
-    def _parse_adapter(self, adapter, config_map: dict, wifi_info: dict | None) -> dict | None:
+    def _parse_adapter(self, adapter, config_map: dict,
+                       wifi_info: dict | None = None) -> dict | None:
         """解析单个网络适配器"""
         name = adapter.Name or "未知网卡"
         adapter_type = adapter.AdapterType or ""

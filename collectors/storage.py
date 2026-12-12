@@ -9,6 +9,28 @@ from utils.format_utils import bytes_to_gb
 
 logger = get_logger(__name__)
 
+# 投影查询字段：只取真正用到的属性。
+# 实测（0.9.3 性能审查）：Win32_DiskDrive 全属性 39ms → 投影 10ms，
+# Win32_LogicalDisk 全属性 79ms → 投影 34ms。
+_DISK_DRIVE_FIELDS = (
+    "DeviceID", "Model", "Index", "Size", "FirmwareRevision",
+    "SerialNumber", "PNPDeviceID", "InterfaceType",
+)
+_LOGICAL_DISK_FIELDS = (
+    "DeviceID", "DriveType", "VolumeName", "FileSystem", "Size", "FreeSpace",
+)
+
+
+def _projected_query(c, fields, class_name: str):
+    """投影查询；WMI 不支持 ``query`` 时回退到类方法（保持兼容）。"""
+    wql = f"SELECT {', '.join(fields)} FROM {class_name}"
+    try:
+        return c.query(wql)
+    except Exception:
+        logger.debug("投影查询失败，回退 %s()", class_name, exc_info=True)
+        return getattr(c, class_name)()
+
+
 # MSFT_PhysicalDisk.MediaType：0=未指定，3=HDD，4=SSD，5=SCM
 _MEDIA_TYPE_MAP = {3: "HDD", 4: "SSD", 5: "SCM"}
 
@@ -36,7 +58,7 @@ class StorageCollector(BaseCollector):
         """采集存储设备信息"""
         try:
             c = get_wmi()
-            drives = c.Win32_DiskDrive()
+            drives = _projected_query(c, _DISK_DRIVE_FIELDS, "Win32_DiskDrive")
         except Exception as e:
             raise CollectorError(self.name, f"无法访问磁盘信息: {e}")
 
@@ -165,7 +187,7 @@ class StorageCollector(BaseCollector):
     def _build_logical_disk_map(self, c) -> dict:
         """构建 盘符 → 分区展示信息 的映射。"""
         result = {}
-        for ld in c.Win32_LogicalDisk():
+        for ld in _projected_query(c, _LOGICAL_DISK_FIELDS, "Win32_LogicalDisk"):
             if not ld.DeviceID or ld.DriveType not in (2, 3):  # 可移动磁盘或本地磁盘
                 continue
 
@@ -184,11 +206,59 @@ class StorageCollector(BaseCollector):
             result[ld.DeviceID] = info
         return result
 
+    def _partition_map_from_msft(self, drives, disk_info_map: dict) -> dict | None:
+        """用 ``MSFT_Partition`` 建立 物理磁盘 → 盘符 的映射（最快的一条路）。
+
+        实测（0.9.3 性能审查）：两条关联类查询本身只要 15~21ms，但解析
+        ``row.Dependent.DeviceID`` / ``row.Antecedent.DeviceID`` 这类**对象引用**
+        要 282ms + 70ms，而且同一批重复解析不缓存（再 138ms）。
+        ``MSFT_Partition(DiskNumber, AccessPaths)`` 整条只要 123ms。
+
+        不可用（老系统 / 精简系统）或结果可疑（有盘符却一个都没匹配上）时返回
+        ``None``，由调用方回退到关联类 → associators。
+        """
+        try:
+            ns = get_wmi_namespace(r"root\Microsoft\Windows\Storage")
+            rows = list(ns.query("SELECT DiskNumber, AccessPaths FROM MSFT_Partition"))
+        except Exception:
+            logger.debug("MSFT_Partition 不可用，回退关联类", exc_info=True)
+            return None
+        if not rows:
+            return None
+
+        index_to_id: dict[int, str] = {}
+        for disk in drives:
+            try:
+                index_to_id[int(disk.Index)] = disk.DeviceID
+            except (TypeError, ValueError, AttributeError):
+                continue
+
+        result = {disk.DeviceID: [] for disk in drives if getattr(disk, "DeviceID", None)}
+        matched = 0
+        for row in rows:
+            try:
+                number = int(row.DiskNumber)
+            except (TypeError, ValueError):
+                continue
+            physical_id = index_to_id.get(number)
+            if not physical_id:
+                continue
+            for path in (row.AccessPaths or ()):
+                letter = str(path).strip().rstrip("\\").upper()
+                if len(letter) == 2 and letter[1] == ":" and letter in disk_info_map:
+                    result.setdefault(physical_id, []).append(disk_info_map[letter])
+                    matched += 1
+
+        if matched == 0 and disk_info_map:
+            # 系统里有盘符却一个都没匹配上 → AccessPaths 不可靠，交给回退链
+            return None
+        return result
+
     def _build_partition_map(self, c, drives) -> dict:
         """构建物理磁盘→逻辑分区的映射。
 
-        优先用两条关联类查询（O(1) 次 WMI 调用），失败时回退到
-        逐盘 associators()，保证旧系统/异常 WMI 环境下仍能拿到分区。
+        顺序：``MSFT_Partition``（最快）→ 两条关联类查询 → 逐盘 ``associators()``，
+        保证旧系统/异常 WMI 环境下仍能拿到分区。
         """
         result = {disk.DeviceID: [] for disk in drives if disk.DeviceID}
 
@@ -197,6 +267,10 @@ class StorageCollector(BaseCollector):
         except Exception:
             logger.debug("读取逻辑磁盘失败", exc_info=True)
             disk_info_map = {}
+
+        by_msft = self._partition_map_from_msft(drives, disk_info_map)
+        if by_msft is not None:
+            return by_msft
 
         try:
             # Win32_DiskDriveToDiskPartition: Antecedent=物理磁盘, Dependent=分区

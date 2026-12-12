@@ -23,17 +23,30 @@ def qapp():
     yield app
 
 
+def _wait_debounce(qapp, ms: int = 300) -> None:
+    """等搜索防抖（150ms）落地。"""
+    from PySide6.QtTest import QTest
+
+    QTest.qWait(ms)
+    qapp.processEvents()
+
+
 # ------------------------------------------------------------ 1) 重建重连
 
 
-def test_rebuild_reconnects_live_signals_and_adopts_state(qapp):
-    from gui.main_window import MainWindow
+def test_rebuild_reconnects_live_signals_and_adopts_state(qapp, monkeypatch):
+    """外观真的变了 → 重建页面，信号重连到新页并接管旧页状态。"""
+    import gui.main_window as mw
 
-    window = MainWindow(auto_collect=False)
+    window = mw.MainWindow(auto_collect=False)
     try:
         window.overview._on_live_cpu({"load": 12.0, "sensors_ready": True})
         old_page = window.overview
 
+        # 外观真的改了（密度 standard → large）才会触发重建
+        monkeypatch.setattr(mw.prefs, "gui_prefs", lambda: {
+            "theme": "light", "density": "large", "zoom": 1.0,
+        })
         window.apply_appearance(rebuild=True)  # 保存设置会走这里
         new_page = window.overview
         assert new_page is not old_page
@@ -44,6 +57,26 @@ def test_rebuild_reconnects_live_signals_and_adopts_state(qapp):
         # 关键：信号连到新页面，之后的采样能被收到
         live_cpu.worker().sample.emit({"load": 33.0, "sensors_ready": True})
         assert new_page._live_load == 33.0
+    finally:
+        window._closing = True
+        window.close()
+
+
+def test_appearance_unchanged_does_not_rebuild(qapp, monkeypatch):
+    """外观没变（只改了超时/并行度之类）→ 不重设 QSS、不重建页面。"""
+    import gui.main_window as mw
+
+    window = mw.MainWindow(auto_collect=False)
+    try:
+        monkeypatch.setattr(mw.prefs, "gui_prefs", lambda: {
+            "theme": "light", "density": "standard", "zoom": 1.0,
+        })
+        # 先把外观对齐到补丁值（窗口构造时读的是真实配置）
+        window.apply_appearance(rebuild=False)
+        page = window.overview
+        window.apply_appearance(rebuild=True)
+        assert window.overview is page          # 没有重建
+        assert window._appearance_key()[1] == "standard"
     finally:
         window._closing = True
         window.close()
@@ -71,12 +104,54 @@ def test_clearing_search_removes_filter(qapp):
     window = MainWindow(auto_collect=False)
     try:
         window.command_bar.search.setText("显卡")
+        _wait_debounce(qapp)                   # 输入走 150ms 防抖
         assert window.overview._query == "显卡"
-        window.command_bar.search.clear()      # 点 × 或按 Esc
+        window.command_bar.search.clear()      # 点 × 或按 Esc：立即生效
         assert window.overview._query == ""
     finally:
         window._closing = True
         window.close()
+
+
+def test_search_is_debounced(qapp):
+    """连续输入只在停下来之后过滤一次（每次按键原本都要全量重建面板）。"""
+    from gui.main_window import MainWindow
+
+    window = MainWindow(auto_collect=False)
+    try:
+        for text in ("显", "显卡"):
+            window.command_bar.search.setText(text)
+        assert window.overview._query == ""    # 还没到 150ms
+        _wait_debounce(qapp)
+        assert window.overview._query == "显卡"
+    finally:
+        window._closing = True
+        window.close()
+
+
+def test_panel_cards_are_reused_when_content_unchanged(qapp):
+    """内容没变的类别卡片必须复用（否则每次渲染都重建 8 张卡）。"""
+    from gui.pages.overview import OverviewPage
+
+    class FakeResult:
+        data = {"storage": {"磁盘列表": [
+            {"型号": "Samsung SSD 980 PRO 1TB", "容量_GB": 931.5, "分区": []},
+        ]}}
+        errors = []
+        warnings = []
+        elapsed_seconds = 1.0
+
+    page = OverviewPage()
+    page.set_result(FakeResult())
+    first = page._panel_cards["storage"][1]
+
+    page.set_result(FakeResult())              # 数据没变
+    assert page._panel_cards["storage"][1] is first
+
+    page.update_category("storage", {"磁盘列表": [
+        {"型号": "Other Disk", "容量_GB": 100.0, "分区": []},
+    ]})
+    assert page._panel_cards["storage"][1] is not first   # 数据变了才重建
 
 
 # ------------------------------------------------------------ 3) 非阻塞启停

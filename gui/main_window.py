@@ -76,6 +76,14 @@ class MainWindow(QMainWindow):
         self._status_hide.setSingleShot(True)
         self._status_hide.timeout.connect(self.statusBar().hide)
 
+        # 搜索防抖：连续输入只在停下来 150ms 后过滤一次
+        self._pending_search = ""
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(
+            lambda: self._apply_search(self._pending_search))
+
         # 先把实时采样拉起来（含 LHM 传感器），再排静态采集
         self._sync_live_cpu(self._current_category == "overview")
         if auto_collect:
@@ -229,16 +237,33 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _appearance_key(self) -> tuple[str, str, float]:
+        """当前外观三要素（主题 / 密度 / 缩放），用来判断"外观有没有真的变"。"""
+        return (theme.get_theme(), theme.get_density(), round(get_zoom(), 3))
+
     def apply_appearance(self, rebuild: bool = True) -> None:
+        """应用外观。
+
+        两处**重复劳动**已去掉（0.9.3 性能审查 Top 2）：
+        - QSS 字符串与当前一致就不再 ``setStyleSheet`` —— 相同字符串重设一次
+          实测要 29ms（真实事件循环里 120ms），因为 Qt 要把整棵窗口树重新 polish；
+        - 主题/密度/缩放都没变就**不重建页面** —— 保存设置时最常见的场景
+          （只改了超时、并行度之类）不该让页面重建、曲线清零。
+        """
+        before = self._appearance_key()
         self._load_theme_state()
+        changed = self._appearance_key() != before
+
         self._apply_palette()
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(theme.build_qss())
+            qss = theme.build_qss()
+            if app.styleSheet() != qss:
+                app.setStyleSheet(qss)
         self.navigation.retheme()
         self.command_bar.retheme()
         self._apply_window_theme()
-        if rebuild:
+        if rebuild and changed:
             self._build_pages()
 
     @staticmethod
@@ -302,13 +327,25 @@ class MainWindow(QMainWindow):
             self.navigation.select_category(category)
 
     def _on_search(self, text: str) -> None:
+        """搜索框输入：**防抖 150ms**（每次按键原本都要全量重建面板）。
+
+        清空（点 × 或按 Esc）**立即生效**，不防抖 —— 否则用户会以为过滤没解除。
+        """
+        self._pending_search = text
+        if not text.strip():
+            self._search_timer.stop()
+            self._apply_search(text)
+            return
+        self._search_timer.start()
+
+    def _apply_search(self, text: str) -> None:
         if text.strip():
             if self.stack.currentWidget() is not self.overview:
                 self.navigate("overview")
             self.overview.set_search(text)
         else:
-            # 清空搜索框（点 × 或按 Esc）必须解除过滤，否则总览还停在
-            # 「未找到匹配内容」，看起来像数据丢了。
+            # 清空搜索框必须解除过滤，否则总览还停在「未找到匹配内容」，
+            # 看起来像数据丢了。
             self.overview.set_search("")
 
     # ------------------------------------------------------------ collection

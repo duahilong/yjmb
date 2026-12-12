@@ -131,11 +131,17 @@ def test_main_window_backend_integration(
         assert "内存条详情" in _label_texts(window.detail)
 
         # Search switches back to overview and filters content.
+        # 输入走 150ms 防抖（0.9.3 性能优化），所以要等一下再断言。
+        from PySide6.QtTest import QTest
+
         window.command_bar.search.setText("通道 B")
+        QTest.qWait(300)
         qapp.processEvents()
         assert window.stack.currentWidget() is window.overview
         assert "通道 B" in " ".join(_label_texts(window.overview))
-        window.command_bar.search.clear()
+        window.command_bar.search.clear()   # 清空立即生效（不防抖）
+        qapp.processEvents()
+        assert window.overview._query == ""
 
         # Export remains wired to the shared CollectResult.
         export_path = tmp_path / "export.json"

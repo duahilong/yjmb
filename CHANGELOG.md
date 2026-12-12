@@ -2,6 +2,35 @@
 
 ## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
 
+### Performance（静态采集瘦身 · 审查 Top 1）
+
+- **存储分区映射改用 `MSFT_Partition`**（`collectors/storage.py`）：原来两条关联类查询本身只要
+  15~21ms，但解析 `row.Dependent.DeviceID` / `row.Antecedent.DeviceID` 这类**对象引用**要
+  282ms + 70ms，且重复解析不缓存。现在优先 `MSFT_Partition(DiskNumber, AccessPaths)`
+  （实测 123ms），不可用或结果可疑（有盘符却一个都没匹配上）时回退关联类 → `associators()`。
+  实测（同一环境 A/B）：`storage` 采集 **336.9ms → 157.3ms**。
+- **网卡列表改投影查询**（`collectors/network.py::_query_adapters`）：只取用到的 10 个字段并
+  带 `WHERE PhysicalAdapter=True`（实测全属性 480ms → 投影 303ms → 投影+过滤 226ms）。
+- **`netsh` 只在真的需要时才跑**：原来无条件调用（实测 84ms 的子进程），现在只有存在
+  「已连接的无线网卡」才调用。实测 `network` 采集 **444.4ms → 402.0ms**（有线-only 机器省得更多）。
+- **存储的两个 WMI 查询也改投影**：`Win32_DiskDrive` 39ms → 10ms、`Win32_LogicalDisk` 79ms → 34ms。
+- **整批采集（热）实测 682ms → 495.9ms**（中位，5 次；min 493.9 / max 520.4）。
+  现在长杆是 `network`（批内 515ms），后续要再快得换更便宜的网卡数据源。
+
+### Performance（界面线程去重复劳动 · 审查 Top 2）
+
+- **外观没变时不再重设 QSS、不再重建页面**（`gui/main_window.py::apply_appearance`）：
+  QSS 字符串与当前一致就跳过 `setStyleSheet`（相同字符串重设一次实测 29ms，
+  真实事件循环里 120ms）；主题/密度/缩放都没变就跳过 `_build_pages()`。
+  实测（离屏 A/B，同一环境）：保存设置 **103.8ms → 2.2ms**；外观真的变了仍然重建（49.5ms）。
+- **总览类别卡片按内容缓存**（`gui/pages/overview.py::_cached_category_card` +
+  `_GroupPanel.set_cards` 复用还在用的卡片）：内容签名（数据 / 采集中 / 搜索词）没变就复用卡片，
+  只删除真正不要的。实测采集期 8 次 `update_category`：**161.1ms → 1.9ms**
+  （只有 1 个类别变了时 1.1ms）；连续渲染 12 次控件数恒定 167，**无泄漏**。
+- **搜索输入 150ms 防抖**（`gui/main_window.py::_on_search`）：连续输入不再每次按键都全量重建面板；
+  清空（点 × / Esc）仍然**立即生效**。实测连续输入 10 次：**4.3ms（最大 17.6ms）→ 0.5ms**。
+
+
 ### Fixed（跨机器通用性 · Top 1：不显示假数据、不永久占位）
 
 - **传感器掉线后卡片继续显示旧值**（唯一会主动显示假数据的问题）：采样线程的
