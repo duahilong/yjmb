@@ -1,7 +1,6 @@
 """Windows 11 / Fluent 2 inspired theme tokens and QSS for HWInfo."""
 from __future__ import annotations
 
-from gui.zoom import get_zoom
 
 LIGHT = {
     "bg": "#F3F3F3",
@@ -91,17 +90,9 @@ def get_density() -> str:
     return _state["density"]
 
 
-def accent(key: str = "") -> str:
-    return P["accent"]
-
-
 def sp(value: float) -> int:
-    """Spacing/size scale: density × user zoom, minimum 1px."""
-    return max(1, round(value * DENSITY[_state["density"]] * get_zoom()))
-
-
-def shadow_params() -> tuple[str, int, int]:
-    return P["shadow"], sp(26), sp(8)
+    """Spacing/size scale: density, minimum 1px."""
+    return max(1, round(value * DENSITY[_state["density"]]))
 
 
 def build_qss() -> str:
@@ -125,7 +116,6 @@ def build_qss() -> str:
     #commandBar {{ background-color: {P['layer']}; border-bottom: 1px solid {P['line']}; }}
     #pageTitle {{ font-size: {sp(30)}px; font-weight: 600; color: {P['text']}; }}
     #pageSubtitle {{ font-size: {sp(15)}px; color: {P['text2']}; }}
-    #eyebrow {{ font-size: {sp(13)}px; color: {P['text2']}; }}
     #sectionTitle {{ font-size: {sp(18)}px; font-weight: 600; color: {P['text']}; }}
     #cardTitle {{ font-size: {sp(16)}px; font-weight: 600; color: {P['text']}; }}
     #metricLabel {{ font-size: {sp(13)}px; color: {P['text2']}; }}
@@ -137,7 +127,7 @@ def build_qss() -> str:
     #propertyValue {{ font-size: {sp(14)}px; color: {P['text']}; }}
     #statusPill {{ font-size: {sp(12)}px; font-weight: 600; }}
     #muted {{ color: {P['text2']}; font-size: {sp(13)}px; }}
-    #link {{ color: {P['accent']}; font-size: {sp(13)}px; }}
+    #navVersion {{ color: {P['faint']}; font-size: {sp(12)}px; }}
 
     QListWidget#navList {{
         background: transparent; border: none; outline: 0; padding: {sp(6)}px;
@@ -193,7 +183,7 @@ def build_qss() -> str:
         background: transparent; width: {sp(10)}px; margin: 0;
     }}
     QScrollBar::handle:vertical {{
-        background: {P['line_strong'] if 'line_strong' in P else P['faint']};
+        background: {P['faint']};
         border: 3px solid transparent; background-clip: content-box;
         border-radius: {sp(5)}px; min-height: {sp(28)}px;
     }}

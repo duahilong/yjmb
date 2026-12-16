@@ -5,7 +5,7 @@ gui/prefs.py - GUI 配置读写
 
     display:  各类别是否显示（CLI 的 all/brief 也读这里）
     collect:  超时等采集设置
-    gui:      仅界面使用的偏好（主题、密度、窗口置顶、缩放）
+    gui:      仅界面使用的偏好（主题、密度、是否显示空值字段）
 
 读写都直接操作 YAML 文件，写回时保留其它段落，避免把手写配置冲掉。
 """
@@ -20,9 +20,6 @@ logger = get_logger(__name__)
 GUI_DEFAULTS = {
     "theme": "system",
     "density": "standard",
-    "on_top": False,
-    "zoom": 1.0,
-    "show_labels": True,
     "show_empty": False,
 }
 

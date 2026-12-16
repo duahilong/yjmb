@@ -226,6 +226,8 @@ class ResponsiveGrid(QWidget):
         self._fixed_columns = max(1, int(fixed_columns)) if fixed_columns else None
         self._items: list[QWidget] = []
         self._columns = 0
+        # 子控件"本来的"最小宽度：按视口收紧后要能恢复
+        self._orig_min: dict[int, int] = {}
 
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
@@ -237,11 +239,13 @@ class ResponsiveGrid(QWidget):
         for item in self._items:
             item.setParent(None)
         self._items = list(items)
+        self._orig_min = {id(item): max(0, item.minimumWidth()) for item in self._items}
         for item in self._items:
             # 先挂到栅格，具体位置在 _relayout 里定
             self._grid.addWidget(item, 0, 0)
         self._columns = 0
         self._relayout()
+        self._cap_item_min_widths()
 
     def items(self) -> list[QWidget]:
         return list(self._items)
@@ -277,9 +281,29 @@ class ResponsiveGrid(QWidget):
         for row in range(self._grid.rowCount()):
             self._grid.setRowStretch(row, 0)
 
+    def _cap_item_min_widths(self) -> None:
+        """把子控件最小宽度压到「不超过单列可用宽」。
+
+        「永远一行 N 列」（``fixed_columns``）时，子控件自己的最小宽（比如指标卡的
+        ``sp(160)``）在大密度 + 最小窗口下会超过单列可用宽，卡片就被挤出可视区，
+        而横向滚动条是关掉的（0.9.3 审查发现）。这里按视口均分收紧，窗口变宽后
+        恢复原值——宁可文字折行，也不要把卡片裁掉。
+        """
+        if not self._items:
+            return
+        columns = self._columns or self._target_columns(self.width())
+        if columns < 1 or self.width() <= 0:
+            return
+        per = max(1, (self.width() - self._gap * (columns - 1)) // columns)
+        for item in self._items:
+            orig = self._orig_min.get(id(item), 0)
+            if orig:
+                item.setMinimumWidth(min(orig, per))
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         self._relayout()
+        self._cap_item_min_widths()
 
 
 class MetricCard(Card):
@@ -352,6 +376,9 @@ class MetricCard(Card):
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.chart: Sparkline | None = None
         self.dual_chart: DualSparkline | None = None
+        # 注意：chart / dual_chart 模式下 ``progress`` / ``progress_label`` **被显式忽略**
+        # （曲线占掉高度，不画进度条）。调用方不要指望它们生效——总览的内存 / 存储卡
+        # 就是曲线模式；需要进度条就别传 chart。
         if dual_chart:
             # 存储卡片：读 / 写两条曲线共用自适应纵轴
             self.dual_chart = DualSparkline()
@@ -380,17 +407,25 @@ class MetricCard(Card):
         self.subtitle_label.setText(subtitle)
         if self._meta_in_header and subtitle != literal:
             self._refit_meta()
-        if self.progress is not None and progress is not None:
-            self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
+        if self.progress is not None:
+            if progress is None:
+                # 没有数据就不画进度条：空进度条看起来像「0% 已用」
+                self.progress.hide()
+                self.progress_label.hide()
+            else:
+                self.progress.show()
+                self.progress.setValue(max(0, min(100, int(round(progress * 100)))))
+                if progress_label:
+                    self.progress_label.setText(progress_label)
+                    self.progress_label.show()
+                else:
+                    self.progress_label.hide()
         if self.chart is not None and history is not None:
             self.chart.set_values(history)
         if self.dual_chart is not None and history is not None:
             self.dual_chart.set_series(history, history2 or [])
-        # 双曲线卡片没有进度条：progress_label 也不该被显示出来
-        if progress_label and self.progress is not None and self.dual_chart is None:
-            self.progress_label.setText(progress_label)
-            self.progress_label.show()
-        elif self.progress is None:
+        if self.progress is None:
+            # 图表 / 双曲线模式没有进度条：progress_label 也不该被显示出来
             self.progress_label.hide()
 
     # ------------------------------------------------------------ 标题行参数
@@ -614,7 +649,7 @@ class ToggleSwitch(QCheckBox):
         track = QRectF(rect.left(), rect.top() + (rect.height() - theme.sp(20)) / 2,
                        theme.sp(40), theme.sp(20))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(theme.P["accent"] if self.isChecked() else theme.P["line_strong"] if "line_strong" in theme.P else theme.P["faint"]))
+        painter.setBrush(QColor(theme.P["accent"] if self.isChecked() else theme.P["faint"]))
         painter.drawRoundedRect(track, theme.sp(10), theme.sp(10))
         diameter = theme.sp(14)
         cx = track.right() - diameter - theme.sp(3) if self.isChecked() else track.left() + theme.sp(3)

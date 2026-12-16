@@ -5,6 +5,13 @@ import os
 
 _ROOT = os.path.normpath(os.path.join(SPECPATH, ".."))
 
+# 版本资源（EXE 属性里的文件版本 / 产品版本 / 描述）：版本号取自 pyproject.toml，
+# 见 build/win_version.py。GUI 与 CLI 两个 spec 共用同一份。
+import sys
+
+sys.path.insert(0, SPECPATH)
+from win_version import build_version_info  # noqa: E402
+
 # 默认用 **.NET Framework 4.x（netfx）** 加载 LHM 的 net472 资产 ——
 # .NET Framework 4.8 是 Windows 10/11 自带组件，用户机器不用装任何东西，
 # 也不需要把这 90 多 MB 运行时打进 EXE。
@@ -59,7 +66,6 @@ a = Analysis(
         'collectors.storage',
         'collectors.network',
         'collectors.audio',
-        'collectors.monitor',
     ],
     hookspath=[],
     hooksconfig={},
@@ -96,6 +102,6 @@ exe = EXE(
     uac_admin=True,
     disable_windowed_traceback=False,
     icon=os.path.join(_ROOT, 'assets', 'hwinfo.ico'),
+    version=build_version_info(_ROOT, 'HWInfo.exe', 'HWInfo'),
 )
-
 

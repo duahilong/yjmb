@@ -76,14 +76,20 @@ def _capacity_text(value) -> str:
     return f"{number:.1f}".rstrip("0").rstrip(".") + " GB"
 
 
-def _sum_capacity(records: list[dict]) -> float:
+def _sum_capacity(records: list[dict]) -> float | None:
+    """有效容量求和；**一个有效值都没有时返回 None**。
+
+    以前无条件累加 0，容量没读到时汇总成「0 GB」，和「缺值统一显示 —」的口径相反。
+    """
     total = 0.0
+    found = False
     for record in records:
         try:
-            total += float(record.get("容量_GB") or 0)
+            total += float(record.get("容量_GB"))
         except (TypeError, ValueError):
             continue
-    return total
+        found = True
+    return total if found else None
 
 
 def _sum_used(records: list[dict]) -> float:
@@ -106,7 +112,7 @@ def _status_kind(status) -> str:
     )):
         return "off"
     if any(word in text for word in (
-        "已连接", "连接", "活动", "正常", "运行", "已启用", "OK",
+        "已连接", "活动", "正常", "运行", "已启用", "OK",
     )):
         return "ok"
     return "warn"
@@ -259,7 +265,9 @@ class _GroupPanel(QWidget):
 
     def __init__(self, title: str, parent=None):
         super().__init__(parent)
-        self.setProperty("role", "groupPanel")
+        # 本地 QSS 用的是 ID 选择器 ``QWidget#groupPanel``，必须设 objectName；
+        # 以前只设了 property("role")，那条样式永远匹配不到（审查发现）。
+        self.setObjectName("groupPanel")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
@@ -358,12 +366,9 @@ class OverviewPage(QWidget):
         # 内存条节点里是否存在 DIMM 温度传感器（哪怕读不出值）
         self._live_mem_temp_expected: bool = False
         self._live_is_admin: bool = True
-        # 传感器“降级”：有功耗但没温度/风扇（缺 PawnIO 驱动等）
-        self._live_sensor_degraded: bool = False
         # 具体原因（由 utils/lhm/driver_status 给出）
         self._live_sensor_hint: str = "温度传感器不可读"
         # 主板组的实时风扇/温度（同一张快照里顺带取的，不需要额外开销）
-        self._live_fans: list = []
         self._live_board_rows: list = []
 
         # 显卡卡片的实时数据（占用曲线 + 温度/风扇 + 显存百分比）
@@ -375,7 +380,6 @@ class OverviewPage(QWidget):
         self._live_gpu_vram: float | None = None
         # 占用读数的来源："core" = 显卡核心负载；"d3d" = 核显只有 D3D 3D 计数器
         self._live_gpu_load_source: str | None = None
-        self._live_gpu_discrete: bool | None = None
         # 采样线程给过显卡读数了吗（None = 还没给；False = 给了但没有独显）
         self._live_gpu_seen: bool | None = None
         # 采样线程是否已经给过任何传感器读数（用于区分「还没读到」和「读不到」）
@@ -384,9 +388,12 @@ class OverviewPage(QWidget):
         # 存储卡片的实时数据（活动率大数字 + 读/写双曲线 + 温度）
         self._disk_read_history: deque = deque(maxlen=60)
         self._disk_write_history: deque = deque(maxlen=60)
-        self._live_disk_name: str = ""
         # 大数字：这块盘的**空间占用率**（LHM ``Load`` / ``Used Space``）
         self._live_disk_used: float | None = None
+        # 采样线程给过存储帧了吗（决定能不能拿静态分区占用兜底）
+        self._live_storage_seen: bool = False
+        # 给过帧但一块盘都没有（VM / 无 SMART / storage 组没开成）
+        self._live_storage_empty: bool = False
         self._live_disk_temp: float | None = None
         self._live_disk_read: float | None = None
         self._live_disk_write: float | None = None
@@ -415,13 +422,14 @@ class OverviewPage(QWidget):
         "_live_load", "_live_temp", "_live_temp_source", "_live_fan",
         "_live_power", "_live_sensor_error",
         "_live_mem_load", "_live_mem_temps", "_live_dimm_count", "_live_mem_has_dimm",
-        "_live_mem_temp_expected", "_live_is_admin", "_live_sensor_degraded",
-        "_live_sensor_hint", "_live_fans", "_live_board_rows",
+        "_live_mem_temp_expected", "_live_is_admin",
+        "_live_sensor_hint", "_live_board_rows",
         "_live_gpu_name", "_live_gpu_load", "_live_gpu_temp", "_live_gpu_fan",
-        "_live_gpu_vram", "_live_gpu_load_source", "_live_gpu_discrete",
+        "_live_gpu_vram", "_live_gpu_load_source",
         "_live_gpu_seen", "_live_sensors_seen",
-        "_live_disk_name", "_live_disk_used", "_live_disk_temp", "_live_disk_read",
+        "_live_disk_used", "_live_disk_temp", "_live_disk_read",
         "_live_disk_write", "_live_disk_is_system", "_live_disk_ambiguous",
+        "_live_storage_seen", "_live_storage_empty",
     )
     _LIVE_HISTORIES = ("_cpu_history", "_mem_history", "_gpu_history",
                        "_disk_read_history", "_disk_write_history")
@@ -639,7 +647,6 @@ class OverviewPage(QWidget):
         self._panels_row = panels_row
 
         self._empty_card = Card()
-        self._empty_card.setProperty("role", "emptyCard")
         self._empty_card.setMinimumHeight(theme.sp(220))
         empty_layout = self._empty_card.layout()
         empty_layout.addStretch(1)
@@ -873,8 +880,6 @@ class OverviewPage(QWidget):
 
         # 传感器字段**键存在就赋值（含 None）**：读不到就清零，
         # 不能让掉线前的旧温度/转速继续挂在卡片上。
-        if "fans" in payload:
-            self._live_fans = payload.get("fans") or []
         if "board_rows" in payload:
             self._live_board_rows = payload.get("board_rows") or []
         if "temp" in payload:
@@ -1024,8 +1029,6 @@ class OverviewPage(QWidget):
             self._live_mem_temp_expected = bool(payload.get("mem_temp_expected"))
         if "is_admin" in payload and payload.get("is_admin") is not None:
             self._live_is_admin = bool(payload["is_admin"])
-        if "sensor_degraded" in payload:
-            self._live_sensor_degraded = bool(payload.get("sensor_degraded"))
         if payload.get("sensor_hint"):
             self._live_sensor_hint = str(payload["sensor_hint"])
 
@@ -1087,8 +1090,6 @@ class OverviewPage(QWidget):
             name = payload.get("gpu_name")
             self._live_gpu_name = str(name) if name else ""
             self._live_gpu_seen = name is not None
-        if "gpu_discrete" in payload and payload.get("gpu_discrete") is not None:
-            self._live_gpu_discrete = bool(payload["gpu_discrete"])
         if "gpu_load_source" in payload:
             source = payload.get("gpu_load_source")
             self._live_gpu_load_source = str(source) if source else None
@@ -1129,16 +1130,35 @@ class OverviewPage(QWidget):
         """存储卡片：大数字 = 这块盘的**空间占用率**，底部读/写双曲线，右上角温度。
 
         读数没到之前显示占位，不显示静态文本（容量/块数）。
+
+        **静态兜底只在"从未收到实时帧"时允许**（``_live_storage_seen`` 为假）：
+        实时帧已经说过「没有盘 / 读不到」之后再回落成静态分区占用，就会出现
+        「33% + 温度不可读」这种自相矛盾的卡片（审查发现）。回落时副标题固定写
+        「静态分区占用」，不假装是实时读数。
         """
         card = self._metric_cards["storage"]
         used = self._live_disk_used
         if used is None:
+            if self._live_storage_seen:
+                subtitle = ("未检测到存储传感器" if self._live_storage_empty
+                            else "空间占用率不可读")
+                card.set_data("—", subtitle,
+                              history=list(self._disk_read_history),
+                              history2=list(self._disk_write_history))
+                return
             used = self._static_disk_used_percent()
             if used is None:
                 value, subtitle = self._metric_fallback("storage", "正在采集存储")
                 card.set_data(value, subtitle, history=list(self._disk_read_history),
                               history2=list(self._disk_write_history))
                 return
+            card.set_data(
+                f"{used:.0f}%",
+                "静态分区占用",
+                history=list(self._disk_read_history),
+                history2=list(self._disk_write_history),
+            )
+            return
         card.set_data(
             f"{used:.0f}%",
             self._storage_live_subtitle(),
@@ -1228,9 +1248,11 @@ class OverviewPage(QWidget):
 
         if "storage_disks" not in payload:
             return
+        self._live_storage_seen = True
         disks = payload.get("storage_disks") or []
         if not disks:
             # 开了传感器但一块盘都没有（VM / 无 SMART / storage 组没开成）
+            self._live_storage_empty = True
             self._live_disk_used = None
             self._live_disk_temp = None
             if card is not None and ready:
@@ -1241,12 +1263,12 @@ class OverviewPage(QWidget):
 
         from utils.lhm import storage_live
 
+        self._live_storage_empty = False
         model, capacity = self._system_disk_info()
         disk = storage_live.pick_disk(disks, model, capacity_hint=capacity)
         if disk is None:
             return
 
-        self._live_disk_name = str(disk.get("name") or "")
         # 匹配可信度由 pick_disk 给出（不再用界面自己那套子串判断）
         self._live_disk_is_system = bool(disk.get("matched"))
         self._live_disk_ambiguous = bool(disk.get("ambiguous"))
@@ -1470,7 +1492,12 @@ class OverviewPage(QWidget):
                 1 for gpu in gpus if _text(gpu, "类型") == "核显"
             )
             if len(gpus) > 1:
-                summary = f"{len(gpus)} 张 · 独显 {dedicated} / 核显 {integrated}"
+                unknown = len(gpus) - dedicated - integrated
+                parts = [f"{len(gpus)} 张", f"独显 {dedicated}", f"核显 {integrated}"]
+                if unknown:
+                    # 类型没读到的不算进「独显 0 / 核显 0」，否则看起来像没有显卡
+                    parts.append(f"未知 {unknown}")
+                summary = " · ".join(parts)
             else:
                 summary = _join(_count(len(gpus), "张"), _text(gpus[0], "类型")) \
                     if gpus else "0 张"

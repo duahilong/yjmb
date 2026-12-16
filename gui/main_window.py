@@ -28,7 +28,6 @@ from gui.pages.overview import OverviewPage
 from gui.pages.settings import SettingsPage
 from gui.shell import CommandBar, NavigationPane
 from gui.worker import CollectWorker
-from gui.zoom import ZOOM_MAX, ZOOM_MIN, get_zoom, set_zoom
 
 
 class MainWindow(QMainWindow):
@@ -40,7 +39,6 @@ class MainWindow(QMainWindow):
 
         self._worker: CollectWorker | None = None
         self._result: CollectResult | None = None
-        self._enabled: list[str] = prefs.enabled_categories()
         self._current_category = "overview"
         self._close_after_worker = False
         self._live_connected = False
@@ -181,6 +179,22 @@ class MainWindow(QMainWindow):
         if self._result is not None:
             self.overview.set_result(self._result)
             self.detail.set_result(self._result)
+        # 采集线程还在跑时，它连的是**旧页**的绑定方法（started_categories /
+        # category_done）。重建后必须改连新页，否则逐类填充会静默丢给已删除的对象，
+        # 新页一直停在「正在采集…」（审查发现）。
+        worker = getattr(self, "_worker", None)
+        if worker is not None:
+            for signal, slot in ((worker.started_categories, "set_pending"),
+                                 (worker.category_done, "update_category")):
+                try:
+                    signal.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                signal.connect(getattr(self.overview, slot))
+        # 搜索词也要带到新页：搜索框里还写着关键词、新页却不过滤，会像"数据变了"。
+        query = self.command_bar.search.text() if hasattr(self, "command_bar") else ""
+        if query.strip():
+            self.overview.set_search(query)
         # 页面是新建的：实时信号必须重连到新页面，并把旧页的读数/曲线接过来，
         # 否则保存一次设置后四张实时卡就永久停在占位（0.9.3 审查发现的缺陷）。
         self._live_connected = False
@@ -198,10 +212,6 @@ class MainWindow(QMainWindow):
             theme_name = self._system_theme()
         theme.set_theme(theme_name)
         theme.set_density(saved.get("density", "standard"))
-        try:
-            set_zoom(max(ZOOM_MIN, min(ZOOM_MAX, float(saved.get("zoom", 1.0)))))
-        except (TypeError, ValueError):
-            set_zoom(1.0)
 
     def _apply_palette(self) -> None:
         app = QApplication.instance()
@@ -237,9 +247,9 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _appearance_key(self) -> tuple[str, str, float]:
-        """当前外观三要素（主题 / 密度 / 缩放），用来判断"外观有没有真的变"。"""
-        return (theme.get_theme(), theme.get_density(), round(get_zoom(), 3))
+    def _appearance_key(self) -> tuple[str, str]:
+        """当前外观两要素（主题 / 密度），用来判断"外观有没有真的变"。"""
+        return (theme.get_theme(), theme.get_density())
 
     def apply_appearance(self, rebuild: bool = True) -> None:
         """应用外观。
@@ -299,6 +309,13 @@ class MainWindow(QMainWindow):
 
     def _on_settings_changed(self) -> None:
         self.apply_appearance(rebuild=True)
+        if self._worker is not None and self._worker.isRunning():
+            # 采集线程在跑时 start_collect 会早退；别让用户以为"已保存"就生效了。
+            self._flash_status("设置已保存，将在当前采集结束后生效")
+            return
+        # 设置页自己的「设置已保存」提示在页面重建时会被吞掉（重建会新建设置页），
+        # 所以主窗口状态栏也要给一次反馈。
+        self._flash_status("设置已保存")
         self.start_collect()
 
     # ------------------------------------------------------------ navigation
@@ -352,6 +369,7 @@ class MainWindow(QMainWindow):
 
     def start_collect(self) -> None:
         if self._worker is not None and self._worker.isRunning():
+            self._flash_status("正在采集中，请稍候")
             return
 
         from utils import startup_trace
@@ -366,13 +384,13 @@ class MainWindow(QMainWindow):
             self._defer_sensors = True
             self._sync_live_cpu(False, keep_psutil=True)
         enabled = prefs.enabled_categories()
-        self._enabled = enabled
         self.command_bar.set_busy(True)
         self.overview.set_pending(enabled)
 
         if not enabled:
             self._result = CollectResult()
             self.overview.clear_result()
+            self.detail.clear_result()
             self.command_bar.set_busy(False)
             # 没有可采集的类别 → 不会启动采集线程，闸门要自己放开
             self._defer_sensors = False
@@ -582,11 +600,36 @@ class MainWindow(QMainWindow):
         return "—"
 
     def open_config(self) -> None:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(prefs.get_user_config_path()))
+        path = prefs.get_user_config_path()
+        if not os.path.exists(path):
+            # 全新安装（EXE 同目录没有 config.yaml）时先落一份默认配置，
+            # 否则系统会报"找不到文件"，用户以为按钮坏了。
+            if not self._write_default_config(path):
+                self._flash_status("配置文件不存在，且无法生成默认配置")
+                return
+            self._flash_status("已生成默认配置文件")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _write_default_config(self, path: str) -> bool:
+        """把打包内置的 config/default.yaml 复制到用户配置路径。"""
+        from config.settings import get_default_config_path
+
+        try:
+            with open(get_default_config_path(), "r", encoding="utf-8") as src:
+                text = src.read()
+            folder = os.path.dirname(path)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as dst:
+                dst.write(text)
+            return True
+        except Exception:
+            logger.exception("生成默认配置失败: %s", path)
+            return False
 
     def _show_more_menu(self) -> None:
         menu = QMenu(self)
-        menu.addAction("重新采集全部类别", self.start_collect)
+        menu.addAction("重新采集已启用类别", self.start_collect)
         menu.addAction("打开配置文件", self.open_config)
         menu.addAction("复制诊断信息", self.copy_summary)
         menu.addSeparator()
@@ -599,7 +642,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F5"), self, activated=self.start_collect)
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self.start_collect)
         QShortcut(QKeySequence("Ctrl+E"), self, activated=self.export_json)
-        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.command_bar.search.setFocus)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
         QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self.navigate("settings"))
         QShortcut(QKeySequence("Alt+Left"), self, activated=lambda: self.navigate("overview"))
         QShortcut(QKeySequence("Escape"), self, activated=self._on_escape)
@@ -607,10 +650,17 @@ class MainWindow(QMainWindow):
         self.command_bar.more_button.clicked.connect(self._show_more_menu)
 
     def _on_escape(self) -> None:
-        if self.stack.currentWidget() is self.detail:
-            self.navigate("overview")
-        elif self.command_bar.search.text():
+        if self.command_bar.search.text():
+            # 先清搜索：否则在详情页按 Esc 回到总览时，总览还过滤着旧关键词，
+            # 看起来像「未找到匹配内容」（数据丢了）。
             self.command_bar.search.clear()
+        elif self.stack.currentWidget() is self.detail:
+            self.navigate("overview")
+
+    def _focus_search(self) -> None:
+        """Ctrl+F：聚焦并全选，直接输入就能替换旧关键词。"""
+        self.command_bar.search.setFocus()
+        self.command_bar.search.selectAll()
 
     def _apply_default_geometry(self) -> None:
         screen = QApplication.primaryScreen()

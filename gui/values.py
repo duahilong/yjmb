@@ -149,19 +149,14 @@ def field_value(key: str, value) -> str:
     """字段值格式化（含单位）；缺值统一显示为 —，不带单位后缀"""
     if value is None or value == "":
         return MISSING
+    # 空列表 / 空元组同样算缺值：否则格式化函数会先出「—」再被拼上单位（"— %"）。
+    if isinstance(value, (list, tuple, dict, set)) and not value:
+        return MISSING
     formatter = _KEY_VALUE.get(key)
     return formatter(value) if formatter else human(value)
 
 
 # ---------------------------------------------------------------- 数据访问
-
-def get(data, key: str, default=MISSING):
-    """安全取值，None 也视为缺失"""
-    if not isinstance(data, dict):
-        return default
-    value = data.get(key)
-    return default if value is None else value
-
 
 def items(data, category: str) -> list[dict]:
     """取类别下的设备列表（raw list 或 嵌套在命名键下）"""
@@ -218,24 +213,6 @@ def memory_device_name(stick: dict, index: int = 1) -> str:
     return " · ".join(parts)
 
 
-def flat_rows(data: dict, skip: tuple[str, ...] = (),
-              hide_missing: bool = True) -> list[tuple[str, str]]:
-    """提取标量字段为 (显示名, 显示值) 列表，按原顺序
-
-    hide_missing=True 时略过 None/空串（设备卡里避免出现一排「—」）。
-    """
-    rows = []
-    for key, value in data.items():
-        if key.startswith("_") or key in skip:
-            continue
-        if isinstance(value, (list, dict)):
-            continue
-        if hide_missing and (value is None or value == ""):
-            continue
-        rows.append((field_label(key), field_value(key, value)))
-    return rows
-
-
 def warnings(data) -> list[str]:
     """采集器写入的 _警告 字段"""
     if not isinstance(data, dict):
@@ -277,10 +254,17 @@ def fraction(used, total) -> float:
         return 0.0
 
 
-def pick_primary_gpu(gpus: list[dict]) -> dict | None:
-    """优先独立显卡，其次显存最大的"""
-    if not gpus:
+def fraction_or_none(used, total) -> float | None:
+    """有数据才给占比；缺值 / 除零返回 ``None``。
+
+    调用方据此**不画进度条**——``fraction()`` 无条件返回 ``0.0``，画出来就是一条
+    空进度条，视觉上等于「0% 已用」（0.9.3 之后审查发现）。
+    """
+    try:
+        total_f = float(total)
+        used_f = float(used)
+    except (TypeError, ValueError):
         return None
-    dedicated = [g for g in gpus if str(g.get("类型", "")).strip() in ("独显", "独立")]
-    pool = dedicated or gpus
-    return max(pool, key=lambda g: float(g.get("显存_MB") or 0))
+    if total_f <= 0:
+        return None
+    return max(0.0, min(1.0, used_f / total_f))

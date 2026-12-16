@@ -24,8 +24,6 @@ class CollectWorker(QThread):
     collect_finished = Signal(object)
     # 采集整体失败
     error = Signal(str)
-    # 状态文本（初始化等）
-    progress = Signal(str)
 
     def __init__(self, categories: list[str] | None = None,
                  timeout: float | None = None, parent=None,
@@ -48,7 +46,6 @@ class CollectWorker(QThread):
             if self.isInterruptionRequested():
                 return
 
-            self.progress.emit("正在初始化采集…")
             import collectors
             collectors.load_all()
 
@@ -63,7 +60,6 @@ class CollectWorker(QThread):
 
             pending = self._categories or [c["name"] for c in manager.list_collectors()]
             self.started_categories.emit(list(pending))
-            self.progress.emit(f"正在采集 {len(pending)} 个类别…")
 
             result: CollectResult = manager.collect(
                 categories=self._categories,

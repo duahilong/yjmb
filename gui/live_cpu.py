@@ -134,7 +134,7 @@ class LiveCpuWorker(QThread):
             "fan_confidence": None, "fans": None, "power": None,
             "memory_load": first_mem, "memory_temps": None, "dimm_count": None,
             "mem_spd_sampled": None, "mem_temp_expected": None, "is_admin": None,
-            "board_rows": None, "sensor_degraded": None, "sensor_hint": None,
+            "board_rows": None, "sensor_hint": None,
             "sensors_ready": False,
         })
         # 传感器不是无条件开：采集批次会另开一个 LHM Computer，两个 Computer 不能
@@ -149,7 +149,7 @@ class LiveCpuWorker(QThread):
                   "power_source": None,
                   "board_rows": None, "memory_temps": None, "dimm_count": None,
                   "mem_spd_sampled": None, "mem_temp_expected": None,
-                  "is_admin": None, "sensor_degraded": None, "sensor_hint": None,
+                  "is_admin": None, "sensor_hint": None,
                   "gpu_name": None, "gpu_load": None, "gpu_temp": None,
                   "gpu_fan": None, "gpu_vram_pct": None,
                   "gpu_discrete": None, "gpu_load_source": None,
@@ -212,7 +212,6 @@ class LiveCpuWorker(QThread):
                 "mem_spd_sampled": cached.get("mem_spd_sampled"),
                 "mem_temp_expected": cached.get("mem_temp_expected"),
                 "is_admin": cached.get("is_admin"),
-                "sensor_degraded": cached.get("sensor_degraded"),
                 "sensor_hint": cached.get("sensor_hint"),
                 "gpu_name": cached.get("gpu_name"),
                 "gpu_load": cached.get("gpu_load"),
@@ -363,24 +362,6 @@ class LiveCpuWorker(QThread):
         logger.warning("所有组组合都打不开传感器，实时读数不可用")
 
     @staticmethod
-    def _live_groups(settings=None) -> tuple[str, ...]:
-        """一次性开齐的组列表（**仅供测试/诊断**）。
-
-        实时采样不用它：现在固定先开 ``cpu + motherboard``，首帧温度出来后再
-        补开 ``memory``（见 :meth:`_reopen_with_memory`），这样首帧不被
-        DIMM SPD 的 4.6 秒拖慢，内存温度稍后也能显示。
-        """
-        groups = ["cpu", "motherboard", "gpu"]
-        try:
-            if settings is None:
-                settings = LiveCpuWorker._load_settings()
-            if settings is not None and settings.lhm_memory_spd():
-                groups.append("memory")
-        except Exception:  # pragma: no cover - 配置读取失败按不开处理
-            pass
-        return tuple(groups)
-
-    @staticmethod
     def _load_settings():
         """读一次配置（采样线程里用，不在启动首帧做）。失败返回 ``None``。"""
         try:
@@ -470,13 +451,6 @@ class LiveCpuWorker(QThread):
         temp, temp_source = _cpu_sensor(snapshot, "Temperature")
         power, power_source = _cpu_sensor(snapshot, "Power")
         hint = self._sensor_hint()
-        if temp is None and decision.get("rpm") is None and power is not None:
-            # 只有功耗、没有温度与风扇：典型是「没装 PawnIO 驱动」或
-            # 「主板传感器不可读」。CPU 负载同理由 LHM 提供时也会显示 0%，
-            # 这时改用 psutil（上面已经算好的 ``load``）更诚实。
-            self._sensor_degraded = True
-        else:
-            self._sensor_degraded = False
 
         # 只有「确认是 CPU 风扇」时才上报转速。only_one 档（只有一路在转）
         # 可能是机箱风扇或水泵，写进 CPU 卡片就是假值 —— 只留在主板列表里。
@@ -490,7 +464,6 @@ class LiveCpuWorker(QThread):
             "temp": temp,
             # 命中的传感器名：不是 ``CPU Package`` 时界面要如实标注来源
             "temp_source": temp_source,
-            "sensor_degraded": getattr(self, "_sensor_degraded", False),
             "sensor_hint": hint,
             "fan": fan_rpm,
             "fan_name": fan_name,

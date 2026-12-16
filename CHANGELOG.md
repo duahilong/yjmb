@@ -2,6 +2,91 @@
 
 ## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
 
+### Removed（死代码清理 · 审查第 1 步）
+
+- **删除 `gui/board.py`（1107 行）与 `tests/test_board.py`**：整套第二套自绘画板 UI 没有任何 GUI 入口引用
+  （只有它自己的测试引用），是 UI 换代后没清理的遗留。
+- **总览 4 个只写不读的实时字段**：`_live_fans` / `_live_sensor_degraded` / `_live_gpu_discrete` /
+  `_live_disk_name`（声明 + `_LIVE_STATE_FIELDS` 搬运 + 赋值，从无读取）；
+  采样侧的 `sensor_degraded` payload 键与 `_sensor_degraded` 判定一并删除。
+  `fans` / `gpu_discrete` 的**生产**保留（`utils/lhm/fan_pick`、`tests/test_gpu_live.py` 仍在用）。
+- **`gui/live_cpu.py::_live_groups`**：docstring 自承「仅供测试/诊断」，全仓无调用。
+- **`CollectWorker.progress` 死信号**：emit 2 次、connect 0 次 → 删信号与两处 emit。
+- **`MainWindow._enabled`**：赋值两次、从不读。
+- **`gui/values.py`**：`get()` / `flat_rows()` / `pick_primary_gpu()` 全仓零调用
+  （`flat_rows(hide_missing=…)` 本是「显示空值字段」开关的消费者，开关本身待处理）。
+- **`gui/theme.py`**：`accent()` / `shadow_params()` 零调用；QSS 里没人用的 `#eyebrow` / `#link` 选择器；
+  `line_strong` 不在调色板里却写三元表达式（`theme.py` 与 `components.py` 各一处）→ 统一用 `faint`。
+- **`gui/icons.py`**：删掉全仓无引用的 `minus` 图标。
+- **`gui/app.py`**：密度默认值 `"comfortable"` 不在 `theme.DENSITY` 里（`set_density` 静默忽略）→ 改 `"standard"`。
+- 保留未删（仍有引用）：`zoom.scaled/scale_qss/ZOOM_STEP`（`tests/test_zoom.py` + `prototypes/`）、
+  `icons.qfont/icon_size/rgba/qc/shadow` 与 `SANS/DISPLAY/MONO/W_BOLD`（`prototypes/` 在用）。
+- 验证：全量测试 **415 passed / 4 skipped**（减少的 16 项即 `tests/test_board.py`）；
+  离屏冒烟（实时帧 → 换密度重建 → `adopt_live_state` 无缺失字段 → 五个页面导航）通过；
+  重新打包 `dist\HWInfo.exe`（58,129,487 字节）与 `dist\HWInfoCLI.exe`（58,028,671 字节），版本资源 0.9.3 仍在。
+
+### Fixed（GUI 审查第 2~4 步）
+
+**设置页**
+- 删除「窗口置顶」「显示字段标签」两个**假开关**（连同 `prefs.GUI_DEFAULTS` 里的键）——
+  前者没有任何代码消费，后者语义已不存在（详情页属性行恒显示字段名）。
+- 「显示空值字段」接线到 `detail._property_rows`：渲染时读 `gui.show_empty`，空值以「—」显示。
+- 删除设置页**内嵌的 AboutPage**（子导航 5 → 4 项）及其两个转发信号；关于页只在导航 / 「更多」菜单。
+- 并行 / 超时说明改为**如实描述**：并行采集 CLI 与 GUI 共用；超时是并行整批兜底（另加 5 秒宽限），
+  顺序采集不生效。
+- 「保存」按钮恢复主按钮样式（去掉覆盖 `objectName` 的那行）。
+
+**缩放**
+- **整体移除 zoom 特性**：`theme.sp()` 去掉 zoom 因子、`app.py` / `main_window.py` / `prefs.py` 去掉 zoom 读写、
+  删除 `gui/zoom.py` 与 `tests/test_zoom.py`。
+
+**入口与状态同步**
+- 「更多 → 重新采集全部类别」改为「重新采集已启用类别」；采集中按 F5 / Ctrl+R / 该菜单给状态栏提示。
+- 「打开配置文件」在文件不存在时先复制内置 `config/default.yaml` 生成一份再打开。
+- 采集中保存设置提示「设置已保存，将在当前采集结束后生效」；非采集中保存也在状态栏给一次
+  「设置已保存」（设置页自己的提示会被页面重建吞掉）。
+- 主板详情「实时传感器」改名「最近一次传感器读数（离开总览时）」——详情页不停采样，标题不再说谎。
+- 关掉全部类别时详情页一并清空（补 `detail.clear_result()`）。
+- 主题 / 密度重建时：采集线程的 `started_categories` / `category_done` 改连新页（原来静默丢给已删除对象），
+  搜索词带到新页。
+
+**误导显示**
+- 存储卡：静态回落只在「从未收到实时帧」时允许，副标题固定标「静态分区占用」；
+  实时说「未检测到存储传感器」之后不再被下一次渲染覆盖成百分比。
+- 详情页警告**按类别过滤**：`CollectResult` 新增 `warning_entries`（带 `模块`），
+  `warnings` 字符串列表形状不变（CLI 终端输出与 JSON 导出不变）。
+- 无数据不再画成 0：新增 `values.fraction_or_none()`；详情页无数据时隐藏进度条；
+  容量全缺时汇总显示「—」；未知显卡类型补「未知 N」；`field_value` 对空列表返回「—」（不再出「— %」）。
+- 网卡「正在连接」不再算已连接（只认「已连接」）。
+
+**样式 / 组件**
+- `groupPanel` 改用 `setObjectName`（本地 QSS 是 ID 选择器，之前永远匹配不到）；删掉无 QSS 消费的
+  `role="emptyCard"`。
+- 命令栏 `retheme()` 按 `iconKey` 属性取图标（采集中文字变「采集中…」不再让图标变成「⋯」）。
+- `MetricCard`：图表模式**显式忽略** `progress` / `progress_label`（加注释说明）；`set_data(progress=None)` 隐藏进度条。
+- 详情页 Esc 先清搜索再返回；Ctrl+F 聚焦并全选。
+
+**测试**：新增 `tests/test_detail_warnings.py`（4 项）；全量 **411 passed / 4 skipped**。
+
+### Changed（界面）
+
+- **左下角显示版本号**：导航栏最底部（红框位置）新增 `v0.9.3` 小字（`gui/shell.py::NavigationPane.version_label`，
+  样式 `#navVersion`，`gui/theme.py` 加了对应 QSS）。版本号取 `core.constants.VERSION`，
+  与 EXE 版本资源同源于 `pyproject.toml`。实测离屏：标签贴导航栏底部（距底 0px），
+  测试 431 passed / 4 skipped。
+
+### Changed（打包）
+
+- **EXE 写入 Windows 版本资源**：新增 `build/win_version.py`（GUI / CLI 两个 spec 共用），
+  版本号**从 `pyproject.toml` 读**，不再各抄一份。EXE 属性「详细信息」里现在有
+  `FileVersion` / `ProductVersion`（`0.9.3`）、`FileDescription`
+  （`HWInfo — Windows 硬件检测工具`）、`ProductName`、`InternalName`、`OriginalFilename`。
+  `CompanyName` / `LegalCopyright` **留空**（没有可信来源，不编造署名）；
+  需要时在 `build/win_version.py` 的 `EXTRA_STRINGS` 里补。
+- **清掉构建残留**：两个 spec 的 `hiddenimports` 不再列已删除的 `collectors.monitor`。
+- 已重新打包验证：`dist\HWInfo.exe`（58,132,346 字节）与 `dist\HWInfoCLI.exe`
+  （58,029,829 字节）的 `VersionInfo` 均已读到上述字段；测试 431 passed / 4 skipped。
+
 ### Performance（静态采集瘦身 · 审查 Top 1）
 
 - **存储分区映射改用 `MSFT_Partition`**（`collectors/storage.py`）：原来两条关联类查询本身只要

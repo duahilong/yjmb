@@ -8,6 +8,12 @@ import os
 
 _ROOT = os.path.normpath(os.path.join(SPECPATH, ".."))
 
+# 版本资源：与 GUI 版共用 build/win_version.py，版本号取自 pyproject.toml
+import sys
+
+sys.path.insert(0, SPECPATH)
+from win_version import build_version_info  # noqa: E402
+
 a = Analysis(
     [os.path.join(_ROOT, 'main.py')],
     pathex=[_ROOT],
@@ -42,7 +48,6 @@ a = Analysis(
         'collectors.storage',
         'collectors.network',
         'collectors.audio',
-        'collectors.monitor',
     ],
     hookspath=[],
     hooksconfig={},
@@ -68,5 +73,5 @@ exe = EXE(
     runtime_tmpdir=None,
     console=True,
     disable_windowed_traceback=False,
+    version=build_version_info(_ROOT, 'HWInfoCLI.exe', 'HWInfoCLI'),
 )
-

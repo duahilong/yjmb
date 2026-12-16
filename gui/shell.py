@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QSizePolicy,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QToolButton, QVBoxLayout, QWidget,
 )
 
+from core.constants import VERSION
 from gui import theme
 from gui.icons import qicon
 
@@ -45,14 +46,21 @@ class NavigationPane(QWidget):
         self.list.currentItemChanged.connect(self._on_current_changed)
         lay.addWidget(self.list, 1)
 
-        self.footer = QVBoxLayout()
-        self.footer.setContentsMargins(theme.sp(8), theme.sp(6), theme.sp(8), theme.sp(8))
-        self.footer.setSpacing(theme.sp(2))
-        self.settings_button = self._footer_button("settings", "设置")
-        self.about_button = self._footer_button("info", "关于")
-        self.settings_button.clicked.connect(lambda: self.category_selected.emit("settings"))
-        self.about_button.clicked.connect(lambda: self.category_selected.emit("about"))
-        lay.addLayout(self.footer)
+        # 左下角版本号：导航栏最底部，muted 小字，不抢导航的注意力。
+        # 「设置 / 关于」**不在这里**：原来 footer 里那两个按钮创建后从未加入布局
+        # （`footer.count() == 0`，成了隐藏的无父顶层窗口），按用户要求直接移除；
+        # 设置走命令栏按钮 / Ctrl+,，关于走「更多」菜单。
+        # 版本号来自 core.constants.VERSION（与 EXE 版本资源同源于 pyproject.toml）。
+        self.version_label = QLabel(f"v{VERSION}")
+        self.version_label.setObjectName("navVersion")
+        self.version_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.version_label.setContentsMargins(
+            theme.sp(16), theme.sp(2), theme.sp(8), theme.sp(10)
+        )
+        self.version_label.setToolTip(f"HWInfo {VERSION}")
+        lay.addWidget(self.version_label)
 
         self._items: dict[str, QListWidgetItem] = {}
         for key, label, icon in NAV_ITEMS:
@@ -63,16 +71,6 @@ class NavigationPane(QWidget):
             self.list.addItem(item)
             self._items[key] = item
         self.select_category("overview")
-
-    def _footer_button(self, icon: str, label: str) -> QToolButton:
-        button = QToolButton()
-        button.setText(label)
-        button.setIcon(qicon(icon, theme.P["text2"], theme.sp(18)))
-        button.setIconSize(QSize(theme.sp(18), theme.sp(18)))
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        button.setObjectName("commandButton")
-        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        return button
 
     def _on_current_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
         if current is None:
@@ -93,8 +91,6 @@ class NavigationPane(QWidget):
         for key, item in self._items.items():
             icon = dict((k, i) for k, _, i in NAV_ITEMS)[key]
             item.setIcon(qicon(icon, theme.P["text2"], theme.sp(18)))
-        self.settings_button.setIcon(qicon("settings", theme.P["text2"], theme.sp(18)))
-        self.about_button.setIcon(qicon("info", theme.P["text2"], theme.sp(18)))
 
 
 class CommandBar(QWidget):
@@ -137,6 +133,9 @@ class CommandBar(QWidget):
     def _button(self, icon: str, label: str, callback) -> QToolButton:
         button = QToolButton()
         button.setText(label)
+        # 图标名存成属性：retheme 不能靠 button.text() 反查 —— 采集中刷新按钮的文字
+        # 是「采集中…」，查不到就回落到 "more"，图标变成三个点（审查发现）。
+        button.setProperty("iconKey", icon)
         button.setIcon(qicon(icon, theme.P["text"], theme.sp(18)))
         button.setIconSize(QSize(theme.sp(18), theme.sp(18)))
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if label else Qt.ToolButtonStyle.ToolButtonIconOnly)
@@ -151,6 +150,5 @@ class CommandBar(QWidget):
     def retheme(self) -> None:
         for button in (self.refresh_button, self.export_button, self.copy_button,
                        self.settings_button, self.more_button):
-            name = button.text()
-            icon = {"刷新": "refresh", "导出 JSON": "export", "复制摘要": "copy", "设置": "settings"}.get(name, "more")
+            icon = button.property("iconKey") or "more"
             button.setIcon(qicon(icon, theme.P["text"], theme.sp(18)))

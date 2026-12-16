@@ -20,9 +20,20 @@ from PySide6.QtWidgets import (
 
 from core.constants import CATEGORY_LABELS
 from core.manager import CollectResult
-from gui import theme, values
+from gui import prefs, theme, values
 from gui.components import Card, InfoBar, MetricCard, PropertyGroup, StatusPill
 from gui.icons import qicon
+
+
+def _show_empty_enabled() -> bool:
+    """「显示空值字段」开关（config.yaml 的 ``gui.show_empty``）。
+
+    读失败按「不显示」处理——宁可少显示一排「—」，也不要因为配置异常把页面搞坏。
+    """
+    try:
+        return bool(prefs.gui_prefs().get("show_empty", False))
+    except Exception:  # pragma: no cover - 配置异常不应影响详情页
+        return False
 
 
 class CategoryDetailPage(QWidget):
@@ -146,9 +157,26 @@ class CategoryDetailPage(QWidget):
                         errors.append(values.human(message))
                 elif entry:
                     errors.append(values.human(entry))
-            for message in self._result.warnings:
-                if message:
-                    warnings.append(values.human(message))
+            entries = getattr(self._result, "warning_entries", None) or []
+            if entries:
+                # 带模块名的警告：只显示本类别的。否则打开「处理器」也会看到
+                # 内存 / 磁盘的警告，整页还被判成「有警告」（审查发现）。
+                allowed = (self._category, CATEGORY_LABELS.get(self._category))
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    module = entry.get("模块") or entry.get("category") or entry.get("name")
+                    if module and module not in allowed:
+                        continue
+                    message = entry.get("警告") or entry.get("message") or entry.get("warning")
+                    if message:
+                        warnings.append(values.human(message))
+            else:
+                # 旧结果 / 测试里手工构造的 CollectResult 只有字符串警告，
+                # 没有模块信息，无法过滤 —— 保持原样全量显示。
+                for message in self._result.warnings:
+                    if message:
+                        warnings.append(values.human(message))
 
         for message in values.warnings(self._data()):
             if message:
@@ -284,12 +312,15 @@ class CategoryDetailPage(QWidget):
 
     def _render_scalar(self, data: dict) -> None:
         self._add_metrics(self._scalar_metrics(data))
-        # 主板：SuperIO 上的风扇转速 / 温度是实时数据（由总览页的采样线程推送），
-        # 只取已经算好的行，不在详情页重新触发一次 LHM 刷新。
+        # 主板：SuperIO 上的风扇转速 / 温度由总览页的采样线程推送。详情页**不停采样**
+        # （离开总览就停，见 MainWindow.navigate），所以这里拿到的是「离开总览那一刻」
+        # 的快照——标题如实写，不叫「实时」。
         if self._category == "motherboard":
             live_rows = self._live_rows()
             if live_rows:
-                self._body_layout.addWidget(PropertyGroup("实时传感器", live_rows))
+                self._body_layout.addWidget(
+                    PropertyGroup("最近一次传感器读数（离开总览时）", live_rows)
+                )
         rows = self._property_rows(data, self._category)
         if rows:
             self._body_layout.addWidget(PropertyGroup("详细信息", rows))
@@ -457,7 +488,7 @@ class CategoryDetailPage(QWidget):
                 "使用率",
                 values.field_value("使用率_百分比", data.get("使用率_百分比")),
                 "已用 / 总容量",
-                progress=values.fraction(used, total),
+                progress=values.fraction_or_none(used, total),
                 progress_label=values.field_value("使用率_百分比", data.get("使用率_百分比")),
             ),
         ]
@@ -494,14 +525,14 @@ class CategoryDetailPage(QWidget):
             used, partition_total = values.disk_usage(device)
             capacity = device.get("容量_GB")
             usage_total = partition_total if partition_total > 0 else capacity
-            usage = values.fraction(used, usage_total)
+            usage = values.fraction_or_none(used, usage_total)
             partitions = device.get("分区")
             has_usage = isinstance(partitions, list) and any(
                 isinstance(part, dict) and part.get("已用_GB") is not None
                 for part in partitions
             )
             used_value = used if has_usage else None
-            usage_value = usage * 100 if has_usage and usage_total else None
+            usage_value = usage * 100 if (has_usage and usage is not None) else None
             return [
                 {"value": values.field_value("容量_GB", capacity),
                  "subtitle": values.field_value("接口", device.get("接口"))},
@@ -631,6 +662,13 @@ class CategoryDetailPage(QWidget):
 
     @staticmethod
     def _property_rows(data: dict, category: str, skip: tuple[str, ...] = ()) -> list[tuple[str, str]]:
+        """标量字段 → (显示名, 显示值)。
+
+        「显示空值字段」开关（config.yaml 的 ``gui.show_empty``）为真时保留
+        ``None`` / 空串 / 空列表（值显示为「—」），否则略过——避免一排「—」。
+        开关在渲染时读取，改完设置重新采集/切页即生效。
+        """
+        hide_missing = not _show_empty_enabled()
         list_field = values.list_field(category)
         known_list_fields = set(values.LIST_FIELD.values())
         rows: list[tuple[str, str]] = []
@@ -641,7 +679,7 @@ class CategoryDetailPage(QWidget):
                 continue
             if key == list_field or key in known_list_fields:
                 continue
-            if value is None or value == "" or value == []:
+            if hide_missing and (value is None or value == "" or value == []):
                 continue
             rows.append((values.field_label(key), values.field_value(key, value)))
         return rows

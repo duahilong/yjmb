@@ -66,7 +66,6 @@ _ICONS = {
     "more": '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
     "chevron": '<path d="M9 5l7 7-7 7"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
-    "minus": '<path d="M5 12h14"/>',
     "close": '<path d="M6 6l12 12M18 6L6 18"/>',
     "fan": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/>'
            '<path d="M12 10c0-4 2-7 4-7s1 6-2 8M14 12c4 0 7 2 7 4s-6 1-8-2M10 12c0 4-2 7-4 7s-1-6 2-8M10 12c-4 0-7-2-7-4s6-1 8 2"/>',

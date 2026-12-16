@@ -21,7 +21,6 @@ from core.constants import ALL_CATEGORIES, CATEGORY_LABELS
 from gui import prefs, theme
 from gui.components import Card, InfoBar, ToggleSwitch
 from gui.icons import qicon
-from gui.pages.about import AboutPage
 
 
 DESCRIPTIONS = {
@@ -40,8 +39,6 @@ class SettingsPage(QWidget):
     """Full-page settings with Windows Settings style sub-navigation."""
 
     settings_changed = Signal()
-    open_config_requested = Signal()
-    export_diagnostics_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -104,7 +101,6 @@ class SettingsPage(QWidget):
         header_layout.addLayout(titles, 1)
 
         self._save_button = self._primary_button("保存", self.save_settings)
-        self._save_button.setObjectName("saveSettingsButton")
         header_layout.addWidget(self._save_button, 0, Qt.AlignmentFlag.AlignTop)
         content_layout.addWidget(header)
 
@@ -120,17 +116,12 @@ class SettingsPage(QWidget):
         self._build_categories_page()
         self._build_appearance_page()
         self._build_advanced_page()
-        self._about_page = AboutPage()
-        self._about_page.open_config_requested.connect(self.open_config_requested.emit)
-        self._about_page.export_diagnostics_requested.connect(self.export_diagnostics_requested.emit)
-        self._stack.addWidget(self._about_page)
 
         nav_items = [
             ("常规", "settings"),
             ("采集类别", "layers"),
             ("外观", "monitor"),
             ("高级", "gauge"),
-            ("关于", "info"),
         ]
         for label, icon in nav_items:
             item = QListWidgetItem(label)
@@ -143,21 +134,7 @@ class SettingsPage(QWidget):
     def _build_general_page(self) -> None:
         page, layout = self._scroll_page()
 
-        window_card = self._add_group(layout, "窗口")
-        self._on_top = self._add_toggle_row(
-            window_card,
-            "窗口置顶",
-            "让 HWInfo 窗口保持在其他窗口上方。",
-            False,
-        )
-
         display_card = self._add_group(layout, "显示")
-        self._show_labels = self._add_toggle_row(
-            display_card,
-            "显示字段标签",
-            "在硬件信息中显示字段名称。",
-            True,
-        )
         self._show_empty = self._add_toggle_row(
             display_card,
             "显示空值字段",
@@ -222,8 +199,8 @@ class SettingsPage(QWidget):
         collect_card = self._add_group(layout, "采集")
         self._cli_parallel = self._add_toggle_row(
             collect_card,
-            "默认并行采集（CLI）",
-            "命令行采集默认使用并行模式；GUI 仍按类别顺序采集。",
+            "并行采集",
+            "开启后按类别并行采集（更快），关闭后按顺序采集。命令行与 GUI 共用这一项。",
             True,
         )
         self._timeout = QSpinBox()
@@ -233,8 +210,8 @@ class SettingsPage(QWidget):
         self._timeout.setMinimumWidth(theme.sp(96))
         self._add_combo_row(
             collect_card,
-            "单模块软超时",
-            "并行采集等待单模块的最长秒数，超时后记录错误。",
+            "并行整批超时",
+            "并行采集时整批的兜底超时秒数（另加 5 秒宽限）；顺序采集不生效。",
             self._timeout,
         )
 
@@ -363,8 +340,6 @@ class SettingsPage(QWidget):
             density = "standard"
         self._density_combo.setCurrentIndex(self._density_combo.findData(density))
 
-        self._on_top.setChecked(bool(gui.get("on_top", False)))
-        self._show_labels.setChecked(bool(gui.get("show_labels", True)))
         self._show_empty.setChecked(bool(gui.get("show_empty", False)))
         self._cli_parallel.setChecked(bool(prefs.get_parallel()))
         self._timeout.setValue(prefs.get_timeout())
@@ -381,8 +356,6 @@ class SettingsPage(QWidget):
         gui_values = {
             "theme": self._theme_combo.currentData(),
             "density": self._density_combo.currentData(),
-            "on_top": self._on_top.isChecked(),
-            "show_labels": self._show_labels.isChecked(),
             "show_empty": self._show_empty.isChecked(),
         }
         if not prefs.set_gui_prefs(gui_values):

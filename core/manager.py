@@ -82,6 +82,9 @@ class CollectResult:
     data: dict = field(default_factory=dict)          # {"cpu": {...}, "gpu": {...}}
     errors: list[dict] = field(default_factory=list)  # [{"模块": "cpu", "错误": "..."}]
     warnings: list[str] = field(default_factory=list)  # ["磁盘SMART需管理员权限"]
+    # 带模块名的警告，给 GUI 详情页按类别过滤用。``warnings`` 保持字符串列表，
+    # CLI 终端输出与 JSON 导出的形状不变（0.9.3 之后审查修复）。
+    warning_entries: list[dict] = field(default_factory=list)  # [{"模块": "storage", "警告": "..."}]
     elapsed_seconds: float = 0.0                      # 总耗时
     timings: dict = field(default_factory=dict)       # {"cpu": 0.35, "gpu": 1.2} 每模块耗时
     lhm: dict = field(default_factory=dict)           # LHM 批次诊断（来源/权限/耗时）
@@ -155,8 +158,15 @@ class CollectorManager:
                 warnings = data.pop("_警告")
                 if isinstance(warnings, list):
                     result.warnings.extend(warnings)
+                    items = warnings
                 elif isinstance(warnings, str):
                     result.warnings.append(warnings)
+                    items = [warnings]
+                else:
+                    items = []
+                for item in items:
+                    if item:
+                        result.warning_entries.append({"模块": name, "警告": item})
 
         result.elapsed_seconds = round(time.perf_counter() - start, 2)
         return result

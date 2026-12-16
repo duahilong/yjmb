@@ -113,16 +113,11 @@ def run_gui() -> None:
 
     # 主题、密度与缩放来自 config.yaml 的 gui 段
     from gui import prefs, theme
-    from gui.zoom import ZOOM_MAX, ZOOM_MIN, set_zoom
 
     startup_trace.mark("GUI", "加载主题与窗口偏好")
     saved = prefs.gui_prefs()
     theme.set_theme(saved.get("theme", "light"))
-    theme.set_density(saved.get("density", "comfortable"))
-    try:
-        set_zoom(max(ZOOM_MIN, min(ZOOM_MAX, float(saved.get("zoom", 1.0)))))
-    except (TypeError, ValueError):
-        set_zoom(1.0)
+    theme.set_density(saved.get("density", "standard"))
 
     app.setStyleSheet(theme.build_qss())
 
