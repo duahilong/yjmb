@@ -2,6 +2,23 @@
 
 ## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
 
+### Fixed（详情 / 设置 / 关于页背景变黑）
+
+- **现象**：Fusion 样式下，除总览外的页面（详情 / 设置 / 关于）内容区背景是黑的（实测 `#1e1e1e`，
+  即 Qt 默认调色板的 Window 色），卡片和标题栏正常。
+- **根因**：样式表在窗口建好**之前**应用过一次；`apply_appearance` 里的「QSS 字符串没变就不重设」
+  优化（性能 Top 2）让窗口建好之后**不再重新 polish**，滚动区视口保留了一份默认（深色）调色板。
+  基线版本因为 `gui/app.py` 的密度默认值 `"comfortable"` 被 `set_density` 忽略、QSS 字符串恰好不同而
+  触发了一次重设，所以没暴露；默认值改成 `"standard"`（且移除 zoom）后字符串完全一致，就暴露了。
+- **修复**：
+  - `apply_appearance(force=True)`：启动时**强制**再应用一次样式表（保存设置时仍走「没变就不重设」）；
+  - `gui/theme.py` 给 `#categoryDetailPage` / `#settingsPage` / `#aboutPage` 及它们的滚动区、内容区
+    显式上 `layer` 背景；三个页面的内容控件加 `WA_StyledBackground`（`detailContent` / `settingsContent` /
+    `aboutContent`），不再依赖 polish 时机。
+- **验证**（真实平台 + Fusion，与 `run_gui` 一致）：总览 / 处理器详情 / 存储详情 / 设置 / 关于
+  内容区像素全部 `#ffffff`（修复前详情页 `#1e1e1e`）；「不预应用样式表」路径同样正常；
+  测试 411 passed / 4 skipped。
+
 ### Removed（死代码清理 · 审查第 1 步）
 
 - **删除 `gui/board.py`（1107 行）与 `tests/test_board.py`**：整套第二套自绘画板 UI 没有任何 GUI 入口引用

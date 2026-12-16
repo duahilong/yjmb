@@ -104,6 +104,16 @@ def build_qss() -> str:
     }}
     QWidget {{ color: {P['text']}; }}
     #root, #contentLayer {{ background-color: {P['layer']}; }}
+    /* 详情 / 设置 / 关于页：自己把背景画出来。
+       它们的滚动区视口在 Fusion 下会带一份**默认（深色）调色板**，样式表只在
+       窗口建好之前应用过一次时不会被重新 polish，背景就变成黑的（0.9.3 之后审查发现）。
+       显式给页面 / 滚动区 / 内容区上背景色，不再依赖 polish 时机。 */
+    #categoryDetailPage, #settingsPage, #aboutPage,
+    #detailScroll, #detailContent,
+    #settingsScroll, #settingsContent,
+    #aboutScroll, #aboutContent {{
+        background-color: {P['layer']};
+    }}
     QFrame#card {{
         background-color: {P['card']}; border: 1px solid {P['line']};
         border-radius: {sp(8)}px;

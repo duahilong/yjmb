@@ -58,7 +58,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         startup_trace.mark("WINDOW", "外壳+页面构建完成")
         self._install_shortcuts()
-        self.apply_appearance(rebuild=False)
+        self.apply_appearance(rebuild=False, force=True)
         startup_trace.mark("WINDOW", "appearance 应用完成")
         self._apply_default_geometry()
         startup_trace.mark("WINDOW", "窗口几何完成")
@@ -251,7 +251,7 @@ class MainWindow(QMainWindow):
         """当前外观两要素（主题 / 密度），用来判断"外观有没有真的变"。"""
         return (theme.get_theme(), theme.get_density())
 
-    def apply_appearance(self, rebuild: bool = True) -> None:
+    def apply_appearance(self, rebuild: bool = True, force: bool = False) -> None:
         """应用外观。
 
         两处**重复劳动**已去掉（0.9.3 性能审查 Top 2）：
@@ -259,6 +259,10 @@ class MainWindow(QMainWindow):
           实测要 29ms（真实事件循环里 120ms），因为 Qt 要把整棵窗口树重新 polish；
         - 主题/密度/缩放都没变就**不重建页面** —— 保存设置时最常见的场景
           （只改了超时、并行度之类）不该让页面重建、曲线清零。
+
+        ``force=True`` 用于**启动**：窗口建好之后必须真正再设一次样式表。
+        否则样式表只在窗口存在之前应用过，Fusion 下滚动区视口拿不到重新 polish，
+        详情 / 设置 / 关于页的背景会变成黑色（实测复现，0.9.3 之后审查发现）。
         """
         before = self._appearance_key()
         self._load_theme_state()
@@ -268,7 +272,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             qss = theme.build_qss()
-            if app.styleSheet() != qss:
+            if force or app.styleSheet() != qss:
                 app.setStyleSheet(qss)
         self.navigation.retheme()
         self.command_bar.retheme()

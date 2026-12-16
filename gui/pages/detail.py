@@ -105,6 +105,8 @@ class CategoryDetailPage(QWidget):
 
         self._content = QWidget()
         self._content.setObjectName("detailContent")
+        # 显式上背景（QSS 里有 #detailContent 规则），不依赖滚动区视口的调色板
+        self._content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._body_layout = QVBoxLayout(self._content)
         self._body_layout.setContentsMargins(
             theme.sp(24), 0, theme.sp(24), theme.sp(24)
