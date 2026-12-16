@@ -2,6 +2,14 @@
 
 ## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
 
+### Changed（版本号）
+
+- **版本号加到四段：`0.9.3` → `0.9.3.1`**（`pyproject.toml`）。EXE 版本资源（`FileVersion` /
+  `ProductVersion`）与左下角版本号、「关于」页都跟着变，方便区分这一版新打包的 EXE。
+- **`core/constants.py` 的版本号不再只是硬编码**：改为 `pyproject.toml` → 包元数据 → 硬编码回退
+  （`0.9.3.1`）。EXE 里既没有 pyproject.toml 也没有 dist-info，一定走回退值，所以回退值必须与
+  pyproject 保持一致——以前两处各写一份，容易忘同步（用正则读 pyproject，兼容 Python 3.10）。
+
 ### Fixed（详情 / 设置 / 关于页背景变黑）
 
 - **现象**：Fusion 样式下，除总览外的页面（详情 / 设置 / 关于）内容区背景是黑的（实测 `#1e1e1e`，

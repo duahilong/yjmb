@@ -4,12 +4,37 @@ core/constants.py - 全局共享常量
 避免 VERSION、排序权重、brief 字段等在多处重复定义。
 """
 
-# 工具版本号：优先从包元数据读取，fallback 到硬编码值
-try:
-    from importlib.metadata import version as _pkg_version
-    VERSION = _pkg_version("hwinfo")
-except Exception:
-    VERSION = "0.9.3"
+def _pyproject_version() -> str | None:
+    """从项目根的 ``pyproject.toml`` 读 ``[project].version``（与打包用的来源一致）。
+
+    打包后的 EXE 里没有 pyproject.toml，会返回 ``None``，交给下面的回退值。
+    用正则而不是 tomllib：项目声明支持 Python 3.10（tomllib 要 3.11+）。
+    """
+    try:
+        import pathlib
+        import re
+
+        root = pathlib.Path(__file__).resolve().parent.parent
+        text = (root / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^\s*version\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+        return match.group(1).strip() if match else None
+    except Exception:
+        return None
+
+
+def _metadata_version() -> str | None:
+    try:
+        from importlib.metadata import version as _pkg_version
+
+        return _pkg_version("hwinfo")
+    except Exception:
+        return None
+
+
+# 工具版本号：pyproject.toml（与 EXE 版本资源同源）→ 包元数据 → 硬编码回退。
+# **回退值必须与 pyproject.toml 保持一致**：EXE 里没有 pyproject.toml 也没有 dist-info，
+# 一定走回退值（左下角版本号与「关于」页显示的就是它）。
+VERSION = _pyproject_version() or _metadata_version() or "0.9.3.1"
 
 # 模块显示排序权重
 ORDER_MAP = {
@@ -58,7 +83,6 @@ ITEM_BRIEF_FIELDS_MAP = {
     "network": ["名称", "驱动版本"],
     "audio": ["名称", "驱动版本"],
 }
-
 
 
 
