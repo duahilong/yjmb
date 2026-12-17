@@ -4,6 +4,7 @@ cli/app.py - CLI 命令行解析与执行
 import sys
 import time
 import argparse
+import os
 
 from core.manager import CollectorManager
 from core.registry import get_all_collectors
@@ -95,6 +96,12 @@ def run_cli(argv: list[str]) -> None:
 
     # 加载配置
     settings = Settings(config_path=args.config)
+    if args.config and settings.explicit_config_error:
+        # 显式指定的配置不可用：静默回退默认会让「换一套配置做对比」得出错误结论
+        print(f"错误：{settings.explicit_config_error}", file=sys.stderr)
+        sys.exit(2)
+    for problem in settings.warnings:
+        print(f"警告：{problem}", file=sys.stderr)
     settings.apply_cli_overrides(args)
 
     # 调试模式
@@ -145,6 +152,7 @@ def run_cli(argv: list[str]) -> None:
     result = manager.collect(
         categories=categories,
         parallel=settings.is_parallel(),
+        settings=settings,
     )
     total_time = time.perf_counter() - start_time
 

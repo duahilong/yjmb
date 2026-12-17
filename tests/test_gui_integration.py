@@ -305,10 +305,8 @@ def test_settings_save_failure_is_reported(qapp, monkeypatch):
     })
     monkeypatch.setattr(prefs, "get_parallel", lambda: True)
     monkeypatch.setattr(prefs, "get_timeout", lambda: 10)
-    monkeypatch.setattr(prefs, "set_display", lambda values: True)
-    monkeypatch.setattr(prefs, "set_gui_prefs", lambda values: False)
-    monkeypatch.setattr(prefs, "set_parallel", lambda value: True)
-    monkeypatch.setattr(prefs, "set_timeout", lambda value: True)
+    # 保存现在是一次读 → 合并 → 一次写（prefs.save_all），所以失败也只在这一个点上模拟
+    monkeypatch.setattr(prefs, "save_all", lambda values: False)
     qapp.setStyleSheet(theme.build_qss())
 
     page = SettingsPage()

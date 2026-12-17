@@ -27,17 +27,20 @@ class CollectWorker(QThread):
 
     def __init__(self, categories: list[str] | None = None,
                  timeout: float | None = None, parent=None,
-                 lhm_sensors: bool | None = None):
+                 lhm_sensors: bool | None = None, settings=None):
         super().__init__(parent)
         self._categories = categories
         self._timeout = timeout
+        # 单一配置实例：并行度与 LHM 批次都读它（不再各自 new Settings()）
+        self._settings = settings
         # None = 按类别自动判断；False = 强制不开传感器（启动首轮采集用，
         # 这样总览的实时采样线程可以同时持有带传感器的 Computer）
         self._lhm_sensors = lhm_sensors
         try:
             from config.settings import Settings
 
-            self._parallel = Settings().is_parallel()
+            self._settings = self._settings or Settings()
+            self._parallel = self._settings.is_parallel()
         except Exception:  # pragma: no cover - 配置异常时保守用顺序采集
             self._parallel = False
 
@@ -70,6 +73,7 @@ class CollectWorker(QThread):
                 parallel=self._parallel,
                 lhm_sensors=self._lhm_sensors,
                 on_category=self._on_category,
+                settings=self._settings,
             )
             if self.isInterruptionRequested():
                 return

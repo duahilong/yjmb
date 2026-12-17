@@ -108,7 +108,21 @@ python main.py all --brief
 # 版本 / 调试
 python main.py --version
 python main.py all --debug
+
+# 指定另一份配置文件（display / collect / output / lhm / fan_mapping 全部生效）
+python main.py all --config D:\path\to\config.yaml
 ```
+
+**退出码**
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 采集完成，没有模块报错 |
+| `1` | 采集完成，但**至少一个模块报错**（输出仍然完整，错误在 `_错误` / `errors` 里） |
+| `2` | 参数错误：类别全部无效 / 被隐藏；`--config` 指定的文件不存在或无法解析 |
+
+配置里的问题（段落类型不对、取值越界等）不会让程序崩溃：出问题的段落/字段会被忽略或回默认值，
+并在 stderr 打印一行 `警告：…`。
 
 ## GUI 快捷键
 
@@ -150,11 +164,11 @@ lhm:
 gui:
   theme: system
   density: standard
-  on_top: false
-  zoom: 1.0
-  show_labels: true
   show_empty: false
 ```
+
+> `on_top` / `zoom` / `show_labels` 三个键已不再被读取（对应功能已移除），写在配置里不会生效；
+> 保存设置时它们**不会被删除**（未知键原样保留）。
 
 ## 打包为 EXE
 

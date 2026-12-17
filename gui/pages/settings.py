@@ -347,30 +347,29 @@ class SettingsPage(QWidget):
         self._timeout.setValue(prefs.get_timeout())
 
     def save_settings(self) -> bool:
-        """Persist all settings, report failures, and emit only on success."""
-        failures: list[str] = []
+        """一次性写回全部设置（**一次读 → 合并 → 一次写**，保留注释与其它段落）。
 
-        if not prefs.set_display(
-            {category: switch.isChecked() for category, switch in self._category_switches.items()}
-        ):
-            failures.append("类别显示开关")
-
-        gui_values = {
-            "theme": self._theme_combo.currentData(),
-            "density": self._density_combo.currentData(),
-            "show_empty": self._show_empty.isChecked(),
+        以前是 4 个 setter 连调 = 4 次读 + 4 次整文件重写，中途失败会留下半套配置，
+        而且 ``sort_keys=True`` 会抹掉手写注释并重排所有键（第三轮审查实测）。
+        """
+        payload = {
+            "display": {
+                category: switch.isChecked()
+                for category, switch in self._category_switches.items()
+            },
+            "gui": {
+                "theme": self._theme_combo.currentData(),
+                "density": self._density_combo.currentData(),
+                "show_empty": self._show_empty.isChecked(),
+            },
+            "collect": {
+                "parallel": self._cli_parallel.isChecked(),
+                "timeout": self._timeout.value(),
+            },
         }
-        if not prefs.set_gui_prefs(gui_values):
-            failures.append("外观与显示")
 
-        if not prefs.set_parallel(self._cli_parallel.isChecked()):
-            failures.append("CLI 并行采集")
-
-        if not prefs.set_timeout(self._timeout.value()):
-            failures.append("采集超时")
-
-        if failures:
-            self._feedback.set_message("保存失败：" + "、".join(failures), "err")
+        if not prefs.save_all(payload):
+            self._feedback.set_message("保存失败：无法写入 config.yaml", "err")
             self._feedback.show()
             return False
 

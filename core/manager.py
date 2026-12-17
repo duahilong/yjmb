@@ -25,18 +25,24 @@ def _needs_sensors(categories: list[str] | None) -> bool:
     return bool(SENSOR_CATEGORIES & set(categories))
 
 
-def _lhm_batch(categories: list[str] | None, enable_sensors: bool | None = None):
+def _lhm_batch(categories: list[str] | None, enable_sensors: bool | None = None,
+               settings=None):
     """按配置开启 LHM 共享会话批次。
 
     LHM 的 ``Open()`` 很贵（本机管理员模式约 4 秒），必须整批复用一个会话，
     不能由各 collector 各自打开。配置关闭或加载失败时退化为空操作，
     各 collector 自行回退 WMI。
+
+    ``settings`` 由调用方传入（CLI 的 ``--config`` / GUI 的采集线程），
+    **不再在这里自己 ``new Settings()``** —— 否则 ``--config`` 指定的文件对 LHM 段
+    （``lhm.enabled/groups/sensor_groups/memory_spd/fan_mapping``）完全无效
+    （第三轮审查实测）。
     """
     try:
         from config.settings import Settings
         from utils.lhm import provider
 
-        settings = Settings()
+        settings = settings or Settings()
         if not settings.is_lhm_enabled():
             return provider.LhmBatch(False)
         groups = categories or settings.lhm_groups()
@@ -110,6 +116,7 @@ class CollectorManager:
         parallel: bool = True,
         on_category: callable = None,
         lhm_sensors: bool | None = None,
+        settings=None,
     ) -> CollectResult:
         """
         执行采集。
@@ -121,6 +128,8 @@ class CollectorManager:
             on_category: 可选进度回调，每完成一个类别就调用一次，
                          签名为 (name, data | None, elapsed_seconds)。
                          data 为 None 表示该类别采集失败。GUI 用它做渐进填充。
+            settings: 可选的 ``config.settings.Settings`` 实例，透传给 LHM 批次，
+                      让 ``--config`` 对 LHM 段也生效；None 时用默认配置。
 
         Returns:
             CollectResult 包含数据、错误、警告、耗时。
@@ -139,7 +148,7 @@ class CollectorManager:
         # 整批采集共用一个 LHM 会话：Open 昂贵，且 Computer 不支持并发。
         # ``lhm_sensors=False``：启动时的首轮采集用它，让总览的实时采样线程
         # 能**同时**持有带传感器的 Computer（两个都开传感器的 Computer 不能共存）。
-        with _lhm_batch(categories, enable_sensors=lhm_sensors):
+        with _lhm_batch(categories, enable_sensors=lhm_sensors, settings=settings):
             if parallel and len(targets) > 1:
                 self._collect_parallel(targets, result, on_category)
             else:

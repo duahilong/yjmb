@@ -4,8 +4,15 @@ config/settings.py - 配置管理器
 import os
 import sys
 
+from config.validate import coerce_bool, coerce_choice, coerce_int, validate_config
+
 # 项目根目录
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+#: 采集超时的合法范围（与设置页 QSpinBox 的 3~120 保持一致）
+TIMEOUT_RANGE = (3, 120)
+#: 输出模式的合法取值
+COLOR_MODES = ("auto", "always", "never")
 
 
 def get_default_config_path() -> str:
@@ -36,20 +43,51 @@ class Settings:
                      None 则使用默认查找逻辑。
         """
         self._config: dict = {}
+        #: 加载/取值过程中发现的问题（CLI 打 stderr、GUI 可提示）；不去重外的重复由 _warn 拦掉
+        self.warnings: list[str] = []
+        self._warned: set[str] = set()
+        #: 显式指定的配置文件（``--config``）本身不可用时的原因；None 表示没问题
+        self.explicit_config_error: str | None = None
         self._load(config_path)
+
+    def _warn(self, message: str) -> None:
+        """记录一条问题（同一句话只记一次，避免每个取值点重复刷屏）。"""
+        if message not in self._warned:
+            self._warned.add(message)
+            self.warnings.append(message)
 
     def _load(self, config_path: str = None) -> None:
         """加载配置文件"""
         # 1. 加载默认配置
         default_path = get_default_config_path()
-        self._config = self._load_yaml(default_path) or {}
+        default_cfg, problems = validate_config(
+            self._load_yaml(default_path), source=default_path
+        )
+        for problem in problems:
+            self._warn(problem)
+        self._config = default_cfg
 
         # 2. 加载用户配置（覆盖默认）
+        explicit = bool(config_path)
         if config_path:
-            user_config = self._load_yaml(config_path)
+            user_path = config_path
         else:
             # 默认查找用户可写位置下的 config.yaml
-            user_config = self._load_yaml(get_user_config_path())
+            user_path = get_user_config_path()
+
+        user_raw = self._load_yaml(user_path)
+        if user_raw is None:
+            if explicit and not os.path.exists(user_path):
+                self.explicit_config_error = f"{user_path}: 指定的配置文件不存在"
+                self._warn(f"{self.explicit_config_error}，已使用默认配置")
+            elif os.path.exists(user_path):
+                message = f"{user_path}: 配置文件解析失败（YAML 语法错误？）"
+                if explicit:
+                    self.explicit_config_error = message
+                self._warn(f"{message}，已使用默认配置")
+        user_config, problems = validate_config(user_raw, source=user_path)
+        for problem in problems:
+            self._warn(problem)
 
         if user_config:
             self._merge(self._config, user_config)
@@ -78,23 +116,50 @@ class Settings:
 
     def is_display_enabled(self, category: str) -> bool:
         """某类别是否启用显示"""
-        return self._config.get("display", {}).get(category, True)
+        value = self._config.get("display", {}).get(category, True)
+        enabled, corrected = coerce_bool(value, True)
+        if corrected:
+            self._warn(f"display.{category} 不是布尔值（{value!r}），已按启用处理")
+        return enabled
 
     def get_color_mode(self) -> str:
         """返回颜色模式: 'auto' / 'always' / 'never'"""
-        return self._config.get("output", {}).get("color", "auto")
+        value = self._config.get("output", {}).get("color", "auto")
+        mode, corrected = coerce_choice(value, COLOR_MODES, "auto")
+        if corrected:
+            self._warn(f"output.color 不是 {COLOR_MODES} 之一（{value!r}），已按 auto 处理")
+        return mode
 
     def get_unicode_mode(self) -> str:
         """返回 Unicode 模式: 'auto' / 'always' / 'never'"""
-        return self._config.get("output", {}).get("unicode", "auto")
+        value = self._config.get("output", {}).get("unicode", "auto")
+        mode, corrected = coerce_choice(value, COLOR_MODES, "auto")
+        if corrected:
+            self._warn(f"output.unicode 不是 {COLOR_MODES} 之一（{value!r}），已按 auto 处理")
+        return mode
 
     def get_timeout(self) -> int:
-        """返回单模块超时秒数"""
-        return self._config.get("collect", {}).get("timeout", 10)
+        """返回采集超时秒数（夹到 ``TIMEOUT_RANGE``；非法值回默认 10）。
+
+        以前直接返回 YAML 原值：``timeout: abc`` 会让 ``TIMEOUT + GRACE`` 抛 TypeError，
+        ``timeout: 0`` / 负数会让整批立刻被判超时（第三轮审查实测）。
+        """
+        value = self._config.get("collect", {}).get("timeout", 10)
+        timeout, corrected = coerce_int(value, 10, *TIMEOUT_RANGE)
+        if corrected:
+            self._warn(
+                f"collect.timeout 非法或越界（{value!r}），已按 {timeout} 秒处理"
+                f"（合法范围 {TIMEOUT_RANGE[0]}~{TIMEOUT_RANGE[1]}）"
+            )
+        return timeout
 
     def is_parallel(self) -> bool:
-        """是否并行采集"""
-        return self._config.get("collect", {}).get("parallel", True)
+        """是否并行采集（严格布尔；``parallel: "false"`` 以前是 truthy，关不掉）。"""
+        value = self._config.get("collect", {}).get("parallel", True)
+        parallel, corrected = coerce_bool(value, True)
+        if corrected:
+            self._warn(f"collect.parallel 不是布尔值（{value!r}），已按并行处理")
+        return parallel
 
     # ---------------------------------------------------------------- LHM
 

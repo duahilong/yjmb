@@ -2,6 +2,27 @@
 
 ## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
 
+### Changed（配置层 · 第三轮审查 TOP 1）
+
+- **新增 `config/validate.py`（校验与取值强制转换的单一来源）**：
+  `validate_config()` 把任意 YAML 解析结果收敛成安全的 dict（根不是映射 → 整份忽略；
+  `display/output/collect/lhm/gui/fan_mapping` 不是映射 → 忽略该段；其它顶层键原样保留），
+  `coerce_int/bool/choice` 负责取值时的类型与范围收敛。
+- **坏配置不再让程序崩溃**：`config/settings.py` 与 `gui/prefs.py` 都走同一套校验。
+  以前手改成标量/列表会抛 `AttributeError` / `TypeError`（GUI 是 `console=False`，表现为"双击没反应"），
+  现在出问题的段落被忽略、问题记进 `Settings.warnings` / `prefs.config_problems()`。
+- **取值有类型与范围**：`collect.timeout` 夹到 3~120、非法回 10（以前 `timeout: abc` 会让
+  `TIMEOUT + GRACE` 抛 TypeError，0/负数会让整批立刻被判超时）；`collect.parallel` 严格布尔
+  （以前 `parallel: "false"` 是 truthy，关不掉并行）；`output.color/unicode` 限定 auto/always/never。
+- **`--config` 现在完全生效**：`core/manager.collect(settings=…)` 把配置实例透传给 `_lhm_batch`，
+  `gui/worker.py` 也复用同一个实例——以前 `_lhm_batch` 自己 `new Settings()`，LHM 段
+  （`enabled/groups/sensor_groups/memory_spd/fan_mapping`）全部被忽略。`--config` 指定的文件
+  不存在或无法解析时，CLI 报错并以**退出码 2** 结束（以前静默回退默认）。
+- **保存设置不再破坏手写配置**：`gui/prefs.save_all()` 一次读 → 合并 → 一次写，
+  只替换 `display` / `gui` / `collect` 三个顶层块，**保留注释、其它段落与未知键**
+  （以前是 4 个 setter 连调 = 4 读 4 写 + `sort_keys=True` 整文件重排，注释全丢）。
+- **测试**：新增 `tests/test_config_validation.py`（32 项）；全量 **443 passed / 4 skipped**。
+
 ### Changed（版本号）
 
 - **版本号加到四段：`0.9.3` → `0.9.3.1`**（`pyproject.toml`）。EXE 版本资源（`FileVersion` /
