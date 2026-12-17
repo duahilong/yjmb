@@ -696,7 +696,18 @@ class MainWindow(QMainWindow):
         live_cpu.set_sensors_allowed(False)
         # 只有退出时才阻塞等线程收尾（否则进程退出时线程还在跑会崩）；
         # 切页/刷新走非阻塞路径。
-        live_cpu.stop_live_cpu(wait_ms=3000)
+        if not live_cpu.stop_live_cpu(wait_ms=3000):
+            # 线程可能卡在补开 memory 组（实测约 4.6s）或驱动安装（最长 180s）：
+            # 以前等 3s 等不到就硬退，会带着运行中的 QThread 退出（第三轮审查）。
+            self._close_attempts = getattr(self, "_close_attempts", 0) + 1
+            if self._close_attempts <= 20:      # 最多再等约 10 秒
+                event.ignore()
+                self._flash_status("正在等待实时采样收尾，随后自动关闭…", 10000)
+                from PySide6.QtCore import QTimer
+
+                QTimer.singleShot(500, self.close)
+                return
+            logger.warning("实时采样线程迟迟不收尾，放弃等待直接关闭")
 
         worker = self._worker
         if worker is not None and worker.isRunning():

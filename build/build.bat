@@ -2,6 +2,12 @@
 rem ============================================================
 rem  HWInfo 打包脚本 - 生成单文件 EXE (dist/HWInfo.exe)
 rem  依赖: pip install pyinstaller
+rem
+rem  **每次重新编译前必须先更新版本号**（Coke 2026-12-17 要求）：
+rem    1) pyproject.toml 的 [project].version
+rem    2) core/constants.py 里 VERSION 的硬编码回退值（EXE 里没有 pyproject.toml，
+rem       一定走回退值；两处不一致会导致「属性面板」和「左下角版本号」对不上）
+rem  版本号用三段：X.Y.Z
 rem ============================================================
 cd /d %~dp0..
 if not exist .venv\Scripts\python.exe (

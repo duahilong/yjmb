@@ -106,17 +106,113 @@ class LiveCpuWorker(QThread):
         self._memory_pending = False
         # 开传感器失败次数：最多重试一次，避免每帧都撞昂贵的失败路径
         self._sensor_open_attempts = 0
+        # 连续读失败次数：达到阈值就重开会话（否则一次瞬时故障后永久空白）
+        self._read_failures = 0
+        # 退避：重开失败后这段时间内不再尝试开传感器
+        self._reopen_not_before = 0.0
+        # 上一次发出去的 sensor_error（同一个原因不重复发）
+        self._last_sensor_error: str | None = None
+        # 是否持有 LHM 会话互斥闸门（见 utils/lhm/exclusive.py）
+        self._holding_gate = False
 
     # ------------------------------------------------------------ 线程
 
     def run(self) -> None:  # noqa: D102
+        try:
+            self._run_loop()
+        except Exception:  # noqa: BLE001 - 单帧异常不能让线程带着会话死掉
+            logger.exception("实时采样线程异常退出")
+        finally:
+            # **无论怎么退出都必须关会话**：否则句柄泄漏，pump 再起一个线程 → 双 Computer
+            # （第三轮审查：run() 以前没有 try/finally）。
+            self._close_sensors()
+
+    # ------------------------------------------------------------ 信号发送
+
+    def _emit_payload(self, payload: dict) -> None:
+        """发一帧采样；接收端页面可能已被 deleteLater，RuntimeError 不能拖垮线程。"""
+        if self.isInterruptionRequested():
+            return
+        try:
+            self.sample.emit(payload)
+        except RuntimeError:
+            logger.debug("采样信号接收端已销毁", exc_info=True)
+
+    def _emit_sensor_error(self, message: str) -> None:
+        """只在原因**变化**时发一次（否则每次线程重启都会重复弹「需要管理员权限」）。"""
+        if message == self._last_sensor_error:
+            return
+        self._last_sensor_error = message
+        try:
+            self.sensor_error.emit(message)
+        except RuntimeError:
+            logger.debug("sensor_error 接收端已销毁", exc_info=True)
+
+    @staticmethod
+    def _build_payload(load, memory_load, cached: dict,
+                       session_open: bool = False) -> dict:
+        """把缓存的传感器读数 + 本帧 psutil 数据拼成信号负载。"""
+        return {
+            "load": load,
+            "temp": cached.get("temp"),
+            "temp_source": cached.get("temp_source"),
+            "fan": cached.get("fan"),
+            "fan_name": cached.get("fan_name"),
+            "fan_confidence": cached.get("fan_confidence"),
+            "fans": cached.get("fans"),
+            "board_rows": cached.get("board_rows"),
+            "power": cached.get("power"),
+            "power_source": cached.get("power_source"),
+            "memory_load": memory_load,
+            "memory_temps": cached.get("memory_temps"),
+            "dimm_count": cached.get("dimm_count"),
+            "mem_spd_sampled": cached.get("mem_spd_sampled"),
+            "mem_temp_expected": cached.get("mem_temp_expected"),
+            "is_admin": cached.get("is_admin"),
+            "sensor_hint": cached.get("sensor_hint"),
+            "gpu_name": cached.get("gpu_name"),
+            "gpu_load": cached.get("gpu_load"),
+            "gpu_temp": cached.get("gpu_temp"),
+            "gpu_fan": cached.get("gpu_fan"),
+            "gpu_vram_pct": cached.get("gpu_vram_pct"),
+            "gpu_discrete": cached.get("gpu_discrete"),
+            "gpu_load_source": cached.get("gpu_load_source"),
+            "storage_disks": cached.get("storage_disks"),
+            "sensors_ready": session_open,
+        }
+
+    # ------------------------------------------------------------ 互斥闸门
+
+    def _hold_gate(self) -> None:
+        if self._holding_gate:
+            return
+        self._holding_gate = True
+        try:
+            from utils.lhm import exclusive
+
+            exclusive.hold()
+        except Exception:  # pragma: no cover
+            logger.debug("标记 LHM 会话占用失败", exc_info=True)
+
+    def _release_gate(self) -> None:
+        if not self._holding_gate:
+            return
+        self._holding_gate = False
+        try:
+            from utils.lhm import exclusive
+
+            exclusive.release()
+        except Exception:  # pragma: no cover
+            logger.debug("释放 LHM 会话占用失败", exc_info=True)
+
+    def _run_loop(self) -> None:
         try:
             import psutil
         except Exception:
             logger.debug("psutil 不可用，实时 CPU 采样取消")
             # 必须告诉界面：否则四张卡永远停在「正在读取传感器…」，
             # 用户分不清「还在读」和「根本读不到」（0.9.3 跨机器审查发现）。
-            self.sensor_error.emit("实时采样不可用：缺少 psutil")
+            self._emit_sensor_error("实时采样不可用：缺少 psutil")
             return
 
         # 首帧用一次 0.2s 的阻塞采样拿**真实**占用率；之后走 interval=None
@@ -129,7 +225,7 @@ class LiveCpuWorker(QThread):
 
         # 先发一次只有 psutil 的采样：内存组打开要 3 秒（DIMM SPD 走 SMBus），
         # 不能让曲线在打开期间一片空白。
-        self.sample.emit({
+        self._emit_payload({
             "load": first_load, "temp": None, "fan": None, "fan_name": None,
             "fan_confidence": None, "fans": None, "power": None,
             "memory_load": first_mem, "memory_temps": None, "dimm_count": None,
@@ -165,8 +261,19 @@ class LiveCpuWorker(QThread):
             except Exception:
                 pass
 
-            if (self._session is None and _SENSORS_ALLOWED
-                    and self._sensor_open_attempts < 2):
+            need_open = (self._session is None and _SENSORS_ALLOWED
+                         and self._sensor_open_attempts < 2
+                         and time.monotonic() >= self._reopen_not_before)
+            # Open / 补开 memory 组会阻塞几秒（memory 组 Open 实测约 4.6s）：
+            # **先把这一帧的 psutil 数据发出去**，曲线才不会整段冻结
+            # （第三轮审查：以前是先阻塞再发帧，注释却说"曲线照常"）。
+            if need_open or self._memory_pending:
+                self._emit_payload(
+                    self._build_payload(load, memory_load, cached,
+                                        session_open=self._session is not None)
+                )
+
+            if need_open:
                 # 之前因为采集批次占用而推迟了开传感器，现在补上；
                 # 失败只重试一次，避免每帧都去撞一次昂贵的失败路径
                 self._open_sensors()
@@ -177,10 +284,20 @@ class LiveCpuWorker(QThread):
                     # 会话不可用 / 读取失败：传感器数据**全部作废**。
                     # 旧实现只在有值时覆盖，掉线后会继续显示几分钟前的旧值，
                     # 看起来仍是实时数据（0.9.3 跨机器审查发现）。
+                    self._read_failures += 1
                     for key in cached:
                         cached[key] = None
                         missing[key] = 0
+                    if self._read_failures >= 3:
+                        # 连续读失败：会话可能已失效（驱动忙 / 句柄失效 / 热插拔）。
+                        # 以前只清缓存不重开 → 卡片永久空白且不自愈，只能重启程序。
+                        logger.warning("传感器连续 %d 次读取失败，重开会话", self._read_failures)
+                        self._read_failures = 0
+                        self._close_sensors()
+                        self._sensor_open_attempts = 0
+                        self._reopen_not_before = time.monotonic() + 5.0
                 else:
+                    self._read_failures = 0
                     for key in cached:
                         value = fresh.get(key)
                         if value is None:
@@ -192,39 +309,14 @@ class LiveCpuWorker(QThread):
                             cached[key] = value
                 # 首帧温度出来之后再补开 memory 组（DIMM SPD 要 4.6s），
                 # 避免它把首帧 CPU 温度拖慢；补开期间这一帧会卡几秒，曲线照常。
-                if self._memory_pending and fresh.get("temp") is not None:
+                if (fresh is not None and self._memory_pending
+                        and fresh.get("temp") is not None):
                     self._reopen_with_memory()
 
-            payload = {
-                "load": load,
-                "temp": cached.get("temp"),
-                "temp_source": cached.get("temp_source"),
-                "fan": cached.get("fan"),
-                "fan_name": cached.get("fan_name"),
-                "fan_confidence": cached.get("fan_confidence"),
-                "fans": cached.get("fans"),
-                "board_rows": cached.get("board_rows"),
-                "power": cached.get("power"),
-                "power_source": cached.get("power_source"),
-                "memory_load": memory_load,
-                "memory_temps": cached.get("memory_temps"),
-                "dimm_count": cached.get("dimm_count"),
-                "mem_spd_sampled": cached.get("mem_spd_sampled"),
-                "mem_temp_expected": cached.get("mem_temp_expected"),
-                "is_admin": cached.get("is_admin"),
-                "sensor_hint": cached.get("sensor_hint"),
-                "gpu_name": cached.get("gpu_name"),
-                "gpu_load": cached.get("gpu_load"),
-                "gpu_temp": cached.get("gpu_temp"),
-                "gpu_fan": cached.get("gpu_fan"),
-                "gpu_vram_pct": cached.get("gpu_vram_pct"),
-                "gpu_discrete": cached.get("gpu_discrete"),
-                "gpu_load_source": cached.get("gpu_load_source"),
-                "storage_disks": cached.get("storage_disks"),
-                "sensors_ready": self._session is not None,
-            }
-            if not self.isInterruptionRequested():
-                self.sample.emit(payload)
+            self._emit_payload(
+                self._build_payload(load, memory_load, cached,
+                                    session_open=self._session is not None)
+            )
 
             tick += 1
             # 用可中断的等待，避免 stop() 之后还要等满一个周期
@@ -233,8 +325,6 @@ class LiveCpuWorker(QThread):
                 chunk = min(100, remaining)
                 self.msleep(chunk)
                 remaining -= chunk
-
-        self._close_sensors()
 
     def stop(self, wait_ms: int = 0) -> None:
         """请求停止；**默认不阻塞**（0.9.3 审查后改）。
@@ -271,6 +361,13 @@ class LiveCpuWorker(QThread):
             logger.debug("PawnIO 驱动检查/安装失败", exc_info=True)
 
     def _open_sensors(self, groups: tuple[str, ...] = ("cpu", "motherboard", "gpu")) -> None:
+        from utils.lhm import exclusive
+
+        if not exclusive.acquire(0.0):
+            # 采集批次正持有会话：这一帧先不开，且**不消耗重试次数**
+            logger.debug("LHM 会话被采集批次占用，推迟打开实时传感器")
+            return
+        self._hold_gate()
         self._sensor_open_attempts += 1
         try:
             from utils.lhm.session import LhmSession
@@ -286,19 +383,21 @@ class LiveCpuWorker(QThread):
             # 这两组在首帧温度出来之后再补开（见 _reopen_with_memory）。
             session = LhmSession(enable_sensors=True, sensor_groups=tuple(groups))
             if not session.available:
-                self.sensor_error.emit(session.error or "传感器不可用")
+                self._emit_sensor_error(session.error or "传感器不可用")
                 session.close()
+                self._release_gate()
                 return
             if not session.is_admin:
                 # 非管理员能开的组很少，仍保留实例但不会有温度
-                self.sensor_error.emit("需要管理员权限才能读取 CPU 温度与风扇")
+                self._emit_sensor_error("需要管理员权限才能读取 CPU 温度与风扇")
             self._session = session
             self._picker = self._build_picker(settings)
             # 是否要补开 memory 组：配置 lhm.memory_spd（默认 true，0.9.3）
             self._memory_pending = self._want_memory(settings)
         except Exception as exc:  # pragma: no cover - 取决于运行环境
             logger.debug("打开实时传感器失败: %s", exc)
-            self.sensor_error.emit(str(exc))
+            self._emit_sensor_error(str(exc))
+            self._release_gate()
 
     @staticmethod
     def _want_memory(settings=None) -> bool:
@@ -324,42 +423,47 @@ class LiveCpuWorker(QThread):
         if self.isInterruptionRequested():
             return  # 已经在收尾，别再开一个 Computer
         try:
-            from utils.lhm.session import LhmSession
-        except Exception:  # pragma: no cover
-            return
-
-        base = ("cpu", "motherboard", "gpu")
-        attempts = (
-            base + ("storage", "memory"),
-            base + ("memory",),
-            base + ("storage",),
-            base,
-        )
-        old, self._session = self._session, None
-        if old is not None:
             try:
-                old.close()
+                from utils.lhm.session import LhmSession
             except Exception:  # pragma: no cover
-                pass
-
-        for groups in attempts:
-            if self.isInterruptionRequested():
                 return
-            try:
-                session = LhmSession(enable_sensors=True, sensor_groups=groups)
-            except Exception:  # pragma: no cover
-                logger.debug("重开会话异常 groups=%s", groups, exc_info=True)
-                continue
-            if session.available:
-                self._session = session
-                logger.info("已重开传感器会话 groups=%s", groups)
-                return
-            logger.info("重开会话失败 groups=%s: %s", groups, session.error)
-            try:
-                session.close()
-            except Exception:  # pragma: no cover
-                pass
-        logger.warning("所有组组合都打不开传感器，实时读数不可用")
+
+            base = ("cpu", "motherboard", "gpu")
+            attempts = (
+                base + ("storage", "memory"),
+                base + ("memory",),
+                base + ("storage",),
+                base,
+            )
+            old, self._session = self._session, None
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:  # pragma: no cover
+                    pass
+
+            for groups in attempts:
+                if self.isInterruptionRequested():
+                    return
+                try:
+                    session = LhmSession(enable_sensors=True, sensor_groups=groups)
+                except Exception:  # pragma: no cover
+                    logger.debug("重开会话异常 groups=%s", groups, exc_info=True)
+                    continue
+                if session.available:
+                    self._session = session
+                    logger.info("已重开传感器会话 groups=%s", groups)
+                    return
+                logger.info("重开会话失败 groups=%s: %s", groups, session.error)
+                try:
+                    session.close()
+                except Exception:  # pragma: no cover
+                    pass
+            logger.warning("所有组组合都打不开传感器，实时读数不可用")
+        finally:
+            # 重开后没拿到会话 → 闸门必须还回去，否则采集批次会一直等
+            if self._session is None:
+                self._release_gate()
 
     @staticmethod
     def _load_settings():
@@ -509,6 +613,7 @@ class LiveCpuWorker(QThread):
                 session.close()
             except Exception:
                 pass
+        self._release_gate()
 
 
 # ---------------------------------------------------------------- 生命周期
@@ -568,25 +673,32 @@ def start_live_cpu(interval_ms: int = DEFAULT_INTERVAL_MS,
         if instance.isInterruptionRequested():
             logger.info("采样线程收尾中，延后启动（由 pump 接手）")
         return instance
+    # 上一次若是异常退出，会话可能还挂着：先幂等关掉，避免出现两个 Computer
+    instance._close_sensors()
     instance._sensor_open_attempts = 0
     instance.start()
     return instance
 
 
-def stop_live_cpu(wait_ms: int = 0) -> None:
+def stop_live_cpu(wait_ms: int = 0) -> bool:
     """请求停止采样（**默认不阻塞**），对象保留供下次复用。
 
     ``wait_ms>0`` 只在退出流程用：进程结束前必须等线程收尾，否则会崩。
+
+    返回**是否已经收尾**（线程结束且会话已关）。关窗流程据此决定要不要
+    ``event.ignore()`` 再等一轮——以前等 3s 等不到就硬退，会带着运行中的
+    QThread 退出（第三轮审查）。
     """
     global _want_running
     _want_running = False
     instance = _worker
     if instance is None:
-        return
+        return True
     if instance.isRunning():
         instance.stop(wait_ms)
-    else:
-        instance._close_sensors()
+        return not instance.isRunning()
+    instance._close_sensors()
+    return True
 
 
 def pump() -> None:
@@ -596,6 +708,7 @@ def pump() -> None:
         return
     if instance.isRunning():
         return
+    instance._close_sensors()   # 异常退出留下的会话，先幂等关掉
     instance._sensor_open_attempts = 0
     instance.start()
 

@@ -2,8 +2,9 @@
 core/manager.py - CollectorManager 采集调度中心
 """
 import time
+import threading
 from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
+from concurrent.futures import Future, wait as futures_wait, TimeoutError as FuturesTimeoutError
 
 from core.base import BaseCollector, CollectorError
 from utils.logger import get_logger
@@ -40,7 +41,7 @@ def _lhm_batch(categories: list[str] | None, enable_sensors: bool | None = None,
     """
     try:
         from config.settings import Settings
-        from utils.lhm import provider
+        from utils.lhm import exclusive, provider
 
         settings = settings or Settings()
         if not settings.is_lhm_enabled():
@@ -50,6 +51,11 @@ def _lhm_batch(categories: list[str] | None, enable_sensors: bool | None = None,
         if settings.lhm_memory_spd() and "memory" not in sensor_groups:
             # DIMM SPD 很慢（本机约 2.3s），只在配置显式开启时才加入
             sensor_groups = list(sensor_groups) + ["memory"]
+        # 等实时采样线程让出会话（最多 3s；这里跑在采集线程里，不阻塞界面）。
+        # 以前只靠「先发停止请求再起批次」的时序约定，实际有最长约 1.1s 的重叠窗口
+        # （第三轮审查），两个 Computer 同时持有驱动句柄。
+        if not exclusive.acquire(3.0):
+            logger.warning("实时采样线程 3s 内没有让出 LHM 会话，继续打开批次（可能短暂双持）")
         batch = provider.open_batch(
             groups,
             enable_sensors=_needs_sensors(categories) if enable_sensors is None else enable_sensors,
@@ -57,29 +63,61 @@ def _lhm_batch(categories: list[str] | None, enable_sensors: bool | None = None,
         )
         if not provider.is_active():
             logger.debug("LHM 会话不可用: %s", provider.error() or "未开启")
-        return batch
+        return _GatedBatch(batch)
     except Exception:
         logger.exception("初始化 LHM 会话失败，回退 WMI")
         from utils.lhm import provider
 
         return provider.LhmBatch(False)
 
-# 模块级共享线程池（进程内复用，避免每次采集新建线程）。
-# 注意：Python 3.9+ 的 ThreadPoolExecutor 工作线程是非 daemon 的，
-# 解释器正常退出时会 join 全部线程。极端情况下若某个 WMI COM 调用
-# 无限阻塞，可能延迟进程退出（本模块的采集等待已有整体超时兜底，
-# 只是放弃等待后该工作线程仍在后台占用）。GUI 强制结束进程不受影响。
-_executor: ThreadPoolExecutor | None = None
+
+class _GatedBatch:
+    """批次句柄 + 互斥闸门：退出时先关批次，再把闸门还回去。"""
+
+    __slots__ = ("_batch",)
+
+    def __init__(self, batch):
+        self._batch = batch
+
+    def __enter__(self):
+        return self._batch.__enter__()
+
+    def __exit__(self, *exc_info):
+        try:
+            return self._batch.__exit__(*exc_info)
+        finally:
+            try:
+                from utils.lhm import exclusive
+
+                exclusive.release()
+            except Exception:  # pragma: no cover
+                logger.debug("释放 LHM 会话闸门失败", exc_info=True)
 
 
-def _get_shared_executor(max_workers: int) -> ThreadPoolExecutor:
-    """获取全局共享线程池（首次创建后复用）"""
-    global _executor
-    if _executor is None:
-        _executor = ThreadPoolExecutor(
-            max_workers=max_workers, thread_name_prefix="hwinfo-collect"
-        )
-    return _executor
+def _run_in_daemon_thread(fn, *args) -> Future:
+    """在 daemon 线程里执行 ``fn(*args)``，返回 :class:`Future`。
+
+    **为什么不用 ThreadPoolExecutor**（第三轮审查实测）：
+
+    - ``max_workers`` 由首次 submit 决定，之后类别变多也不扩容
+      （先采 2 个再采 4 个：1.12s，应约 0.5s）；
+    - 线程非 daemon：一次 WMI 挂死会让进程在解释器退出时 join 卡住
+      （实测 ``sleep(120)`` 的采集器超时后，进程 60s 仍存活）；
+    - 超时后旧 worker 永久占用池容量，累积两次后所有刷新都排队超时。
+
+    每轮新开线程的代价可以忽略：worker 结束时已经 ``cleanup_com()``，
+    线程本地的 WMI 连接本来就是每次重建的。
+    """
+    future: Future = Future()
+
+    def _runner() -> None:
+        try:
+            future.set_result(fn(*args))
+        except BaseException as exc:  # noqa: BLE001 - 交给调度层分类处理
+            future.set_exception(exc)
+
+    threading.Thread(target=_runner, name="hwinfo-collect", daemon=True).start()
+    return future
 
 
 @dataclass
@@ -247,47 +285,30 @@ class CollectorManager:
                 )
                 _notify(collector.name, None, elapsed)
 
-        executor = _get_shared_executor(len(targets))
         future_map = {
-            executor.submit(_run_collector, collector): collector
+            _run_in_daemon_thread(_run_collector, collector): collector
             for collector in targets
         }
 
         handled: set[str] = set()
         overall_timeout = self.TIMEOUT + self.GRACE
 
-        try:
-            # as_completed 的 timeout 是整体兜底：WMI COM 调用可能无限阻塞，
-            # 超时后放弃等待，未完成模块由外层 except 标记为超时。
-            # 注意：as_completed 只产出已完成的 future，
-            # 因此 future.result() 不会超时，无需再传 timeout。
-            for future in as_completed(future_map, timeout=overall_timeout):
-                collector = future_map[future]
-                if collector.name in handled:
-                    continue
-                handled.add(collector.name)
-                _consume(future, collector)
-        except FuturesTimeoutError:
+        # 整体兜底超时：WMI COM 调用可能无限阻塞，超时后放弃等待，
+        # 未完成的模块标记为超时（线程是 daemon，不会拖住进程退出）。
+        done, not_done = futures_wait(list(future_map), timeout=overall_timeout)
+        for future in done:
+            collector = future_map[future]
+            if collector.name in handled:
+                continue
+            handled.add(collector.name)
+            _consume(future, collector)
+
+        if not_done:
             logger.error(
                 "并行采集整体超时(%ss)，未完成模块标记为超时", overall_timeout
             )
-
-            # 先回收恰好完成但尚未被 as_completed 消费的 future，
-            # 避免把成功/已失败模块再次标记为超时。
-            for future, collector in future_map.items():
-                if collector.name in handled:
-                    continue
-                if future.done() and not future.cancelled():
-                    handled.add(collector.name)
-                    _consume(future, collector)
-
-            # 取消尚未开始的任务，减少线程池占用
-            for future in future_map:
-                if not future.done():
-                    future.cancel()
-
-            # 剩余未完成的才标记为超时
-            for _future, collector in future_map.items():
+            for future in not_done:
+                collector = future_map[future]
                 if collector.name in handled:
                     continue
                 handled.add(collector.name)
@@ -297,35 +318,66 @@ class CollectorManager:
 
     def _collect_sequential(self, targets: list[BaseCollector], result: CollectResult,
                             on_category: callable = None) -> None:
-        """顺序采集（GUI 使用：逐类读取、完成一类即回调）"""
+        """顺序采集（逐类读取、完成一类即回调），**带单模块超时**。
+
+        以前顺序路径直接在调用线程里跑 ``collector.collect()``：既没有超时
+        （WMI 卡死 = 整轮卡死，``collect.timeout`` 在这条路径上静默失效），
+        也不清理 COM（实测进程退出时打印 ``Win32 exception occurred releasing
+        IUnknown``）。现在每类跑在一个 daemon 线程里，超时后放弃等待继续下一类。
+        """
         from utils import startup_trace
+
+        def _run_one(collector: BaseCollector):
+            try:
+                return collector.collect(), None
+            except Exception as exc:  # noqa: BLE001 - 交给调度层分类处理
+                return None, exc
+            finally:
+                try:
+                    from utils.wmi_helper import cleanup_com
+
+                    cleanup_com()
+                except Exception:
+                    pass
 
         for collector in targets:
             t0 = time.perf_counter()
             startup_trace.mark("COLLECTOR", f"{collector.name} 开始（顺序）")
+            future = _run_in_daemon_thread(_run_one, collector)
             try:
-                data = collector.collect()
-                startup_trace.mark(
-                    "COLLECTOR",
-                    f"{collector.name} 完成 {round(time.perf_counter() - t0, 3)}s",
+                data, exc = future.result(timeout=self.TIMEOUT)
+            except FuturesTimeoutError:
+                result.errors.append(
+                    {"模块": collector.name, "错误": f"采集超时（>{self.TIMEOUT}s）"}
                 )
-                elapsed = round(time.perf_counter() - t0, 3)
+                result.timings[collector.name] = float(self.TIMEOUT)
+                logger.error("模块 %s 采集超时(%ss)", collector.name, self.TIMEOUT)
+                if on_category:
+                    on_category(collector.name, None, float(self.TIMEOUT))
+                continue
+
+            elapsed = round(time.perf_counter() - t0, 3)
+            result.timings[collector.name] = elapsed
+            if exc is None:
+                startup_trace.mark("COLLECTOR", f"{collector.name} 完成 {elapsed}s")
                 result.data[collector.name] = data
-                result.timings[collector.name] = elapsed
                 if on_category:
                     on_category(collector.name, data, elapsed)
-            except CollectorError as e:
-                result.errors.append({"模块": collector.name, "错误": str(e)})
-                result.timings[collector.name] = round(time.perf_counter() - t0, 3)
-                logger.warning("模块 %s 采集失败: %s", collector.name, e)
+            elif isinstance(exc, CollectorError):
+                result.errors.append({"模块": collector.name, "错误": str(exc)})
+                logger.warning("模块 %s 采集失败: %s", collector.name, exc)
                 if on_category:
-                    on_category(collector.name, None, result.timings[collector.name])
-            except Exception as e:
-                result.errors.append({"模块": collector.name, "错误": f"未知错误: {e}"})
-                result.timings[collector.name] = round(time.perf_counter() - t0, 3)
-                logger.exception("模块 %s 采集异常", collector.name)
+                    on_category(collector.name, None, elapsed)
+            else:
+                result.errors.append({"模块": collector.name, "错误": f"未知错误: {exc}"})
+                logger.error(
+                    "模块 %s 采集异常: %s",
+                    collector.name,
+                    exc,
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
                 if on_category:
-                    on_category(collector.name, None, result.timings[collector.name])
+                    on_category(collector.name, None, elapsed)
 
     def _filter_collectors(
         self,

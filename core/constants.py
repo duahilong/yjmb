@@ -34,7 +34,7 @@ def _metadata_version() -> str | None:
 # 工具版本号：pyproject.toml（与 EXE 版本资源同源）→ 包元数据 → 硬编码回退。
 # **回退值必须与 pyproject.toml 保持一致**：EXE 里没有 pyproject.toml 也没有 dist-info，
 # 一定走回退值（左下角版本号与「关于」页显示的就是它）。
-VERSION = _pyproject_version() or _metadata_version() or "0.9.3.1"
+VERSION = _pyproject_version() or _metadata_version() or "0.9.4"
 
 # 模块显示排序权重
 ORDER_MAP = {
@@ -83,7 +83,6 @@ ITEM_BRIEF_FIELDS_MAP = {
     "network": ["名称", "驱动版本"],
     "audio": ["名称", "驱动版本"],
 }
-
 
 
 
