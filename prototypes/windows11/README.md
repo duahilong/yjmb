@@ -2,6 +2,9 @@
 
 按 [GUI设计规范-Windows11.md](../../docs/GUI设计规范-Windows11.md) 制作的高保真静态草图。
 
+> **2026-12-24**：下面「预览」与 `gallery.html` 引用的 `out/*.png` 已从版本库移除（体积大、可重新渲染）。
+> 先跑文末「重新渲染」的命令才会生成。
+
 ## 预览
 
 - [总览 / 浅色](out/01-overview-light.png)
