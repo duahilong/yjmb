@@ -4,7 +4,12 @@ utils/wmi_helper.py - WMI 连接管理与通用工具
 注意：WMI 基于 COM，每个线程必须独立初始化 COM 并创建自己的连接。
 不能使用全局共享连接跨线程。
 """
+import os
 import threading
+
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 # 使用线程本地存储，每个线程拥有独立的 WMI 连接
 _thread_local = threading.local()
@@ -15,6 +20,83 @@ _thread_local = threading.local()
 _init_lock = threading.Lock()
 
 _DEFAULT_NAMESPACE = "root\\cimv2"
+
+# pywin32 的 gencache 在 `import win32com.client` 时会用 pickle 读
+# `%TEMP%\gen_py\<版本>\dicts.dat`。这个缓存文件损坏（首字节变成 0x00，写入中断 / 掉电 /
+# 清理工具清零都可能）时 import 直接抛 `_pickle.UnpicklingError: invalid load key, '\x00'.`，
+# 而 gencache 的 `__init__()` 只 catch `OSError`（走 `Rebuild()`），捕不到它 ——
+# 结果是 **所有** 走 WMI 的采集器同时失败，报错还是用户无法自行诊断的 pickle 术语。
+# 下面在「失败点确实落在 gencache 里」时删掉那个可再生缓存并重试一次。
+_gencache_heal_attempted = False
+
+
+def _is_gencache_failure(exc: BaseException) -> bool:
+    """异常是否发生在 pywin32 的 ``win32com/client/gencache.py`` 里。
+
+    看 traceback **最后一帧**的源码文件名，而不是匹配错误文本：只有真的卡在 gencache
+    读缓存时才动手，其它 import 失败（缺依赖、DLL 加载失败……）原样抛出，不会误删文件。
+    """
+    tb = exc.__traceback__
+    last = None
+    while tb is not None:
+        last = tb
+        tb = tb.tb_next
+    if last is None:
+        return False
+    filename = last.tb_frame.f_code.co_filename.replace("\\", "/")
+    return filename.endswith("win32com/client/gencache.py")
+
+
+def _drop_gencache_dicts() -> str:
+    """删掉 ``win32com.__gen_path__\\dicts.dat``（可再生缓存），返回它的路径。
+
+    只删这一个文件、不删目录：`gen_py` 里其它是普通 ``.py`` 模块，gencache 的
+    ``Rebuild()`` 正是靠扫目录重建索引并 ``_SaveDicts()`` 写回。
+    """
+    try:
+        import win32com
+
+        path = os.path.join(win32com.__gen_path__, "dicts.dat")
+    except Exception:
+        return os.path.join("gen_py", "dicts.dat")
+
+    try:
+        os.remove(path)
+        logger.warning("pywin32 类型库缓存损坏，已删除并交给 pywin32 重建: %s", path)
+    except OSError as exc:
+        logger.warning("pywin32 类型库缓存删除失败（%s）: %s", path, exc)
+    return path
+
+
+def _do_import_wmi():
+    """真正执行 ``import wmi``（单独成函数，便于测试替换）。"""
+    import wmi
+
+    return wmi
+
+
+def import_wmi():
+    """``import wmi``，附带一次 pywin32 类型库缓存损坏的自愈。
+
+    正常路径只多一次函数调用（无额外 import、无额外 IO）；只有 import 失败且失败点
+    落在 gencache 里时才删缓存重试一次，且整个进程只试一次（避免删-重建循环）。
+    """
+    global _gencache_heal_attempted
+    try:
+        return _do_import_wmi()
+    except Exception as exc:
+        if _gencache_heal_attempted or not _is_gencache_failure(exc):
+            raise
+        _gencache_heal_attempted = True
+        dicts = _drop_gencache_dicts()
+        try:
+            return _do_import_wmi()
+        except Exception as exc2:
+            raise RuntimeError(
+                f"WMI 不可用：pywin32 类型库缓存损坏（{dicts}），自动重建失败。"
+                "请删除该文件或它所在的 gen_py 目录后重新启动程序。"
+                f"原始错误: {exc2}"
+            ) from exc2
 
 
 def _connections() -> dict[str, object]:
@@ -40,7 +122,8 @@ def get_wmi(namespace: str = _DEFAULT_NAMESPACE):
             conn = conns.get(namespace)
             if conn is None:
                 import pythoncom
-                import wmi
+
+                wmi = import_wmi()
                 pythoncom.CoInitialize()
                 conn = wmi.WMI(namespace=namespace)
                 conns[namespace] = conn

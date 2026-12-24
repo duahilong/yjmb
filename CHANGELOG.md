@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.9.5] - 2026-12-24
+
+### Fixed（pywin32 类型库缓存损坏导致全部 WMI 采集失败）
+
+- **现场**：另一台电脑上总览报「采集错误（8）」，8 个采集器同时失败，报错都是
+  `invalid load key, '\x00'.`；四张实时卡（psutil + LHM）正常。
+- **根因**：pywin32 的 gencache 在 `import win32com.client` 时用 pickle 读
+  `%TEMP%\gen_py\<版本>\dicts.dat`（`win32com/client/gencache.py::_LoadDicts`）。该缓存文件损坏
+  （首字节变成 `0x00`，写入中断 / 掉电 / 清理工具清零都可能）时 import 直接抛
+  `_pickle.UnpicklingError`，而 gencache 的 `__init__()` 只 catch `OSError`（走 `Rebuild()`）——
+  于是 `import wmi` 失败，8 个采集线程各自重试各自报同一句，且报错是用户无法自行诊断的 pickle 术语。
+- **修复**：`utils/wmi_helper.py` 新增 `import_wmi()`：import 失败**且失败点确实落在
+  `win32com/client/gencache.py`**（看 traceback 最后一帧的源码文件名，不匹配错误文本）时，
+  删掉那个**可再生**的 `dicts.dat` 并重试一次（gencache 发现文件不存在会自己 `Rebuild()` 重建 +
+  `_SaveDicts()` 写回）；整个进程只试一次，其它 import 失败（缺依赖 / DLL 加载失败）原样抛出。
+  重试仍失败时抛带**完整路径**的可执行文案 —— 各采集器现有的 `CollectorError` 会把它带进总览错误面板，
+  **采集器与 `core/manager.py` 无需改动**。
+- **性能**：正常路径只多一次函数调用（无额外 import、无额外 IO）。本机实测首轮 `get_wmi()`
+  35.5~37.7ms（改动前 37.6~39.8ms，噪声范围内）；单次调用开销 `import wmi` 0.05µs →
+  `import_wmi()` 0.08~0.10µs，每轮采集最多调用 8 次（每线程每命名空间一次），合计 < 1µs。
+- **测试**：新增 `tests/test_wmi_helper.py::TestImportWmiSelfHeal`（6 项：正常路径不碰缓存、
+  坏缓存自愈重试一次、其它 import 失败不误删、只自愈一次、重试仍失败给可执行文案、帧判定）；
+  全量 **461 passed / 4 skipped**。
+- **版本号**：`0.9.4` → `0.9.5`（`pyproject.toml` + `core/constants.py` 回退值）。
+
 ## [Unreleased] - 0.9.3 之后的体验修复（审查发现）
 
 ### Fixed（采样线程与会话生命周期 · 第三轮审查 TOP 2）
