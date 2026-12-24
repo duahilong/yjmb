@@ -58,7 +58,4 @@ lhm:
 gui:
   theme: system      # light / dark / system
   density: standard  # compact / standard / large
-  on_top: false
-  zoom: 1.0
-  show_labels: true
   show_empty: false

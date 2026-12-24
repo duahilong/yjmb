@@ -594,6 +594,12 @@ DDR5-7200 · 双通道
 
 ## 11. PySide6 实施映射
 
+> **现状（2026-12-24，0.9.5）**：本节是实施**前**的规划稿，**没有按这个结构落地**。
+> 实际结构：`gui/shell.py`（导航 + 命令栏，单文件，不是 `gui/shell/` 包）、`gui/components.py`
+> （单文件，不是 `gui/components/` 包）、`gui/pages/{overview,detail,settings,about}.py`
+> （没有 `category_detail.py`，详情页是 `detail.py`）；`gui/board.py` 已在 0.9.3 死代码清理中删除，
+> `gui/zoom.py` 已随 zoom 特性在 0.9.4 整体移除。下面 11.2 / 11.3 保留原始规划内容，仅作设计过程留档。
+
 ### 11.1 可复用
 
 - `CollectorManager` / `CollectResult` 数据契约。
